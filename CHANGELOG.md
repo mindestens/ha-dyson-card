@@ -18,6 +18,7 @@ Functional changes ported from upstream (thanhn062/ha-dyson-card 0.2.0 to 0.3.4)
 - New option `sensors` (also in the card editor) to choose which values are shown: AQI, PM2.5, PM10, VOC, NO2, filter, temperature, humidity. No selection shows all values the device provides.
 - Hovering a sensor badge shows what its value is, for example "Temperature: 21.5 °C".
 - With no More button the air-quality panel gets its own full-width row instead of overflowing next to the badges.
+- Air-quality chips in the panel share one row evenly instead of using a fixed width, so four values fit in one line.
 - Card editor: two help texts showed German text in English.
 - The AQI badge next to the filter only shows while AQI is not already visible in the sensor details (inline chips or the open panel), so AQI is not shown twice and the sensor row does not overflow.
 - Keep the card height steady while it redraws, so tapping a control no longer makes the dashboard jump toward the top on iOS.

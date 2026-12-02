@@ -3830,9 +3830,9 @@ class HaDysonCard extends HTMLElement {
           gap: 6px;
         }
         .sensor-details-grid.compact {
-          display: flex;
-          flex-wrap: wrap;
-          justify-content: center;
+          /* Chips share the row evenly; only more values than fit at 60px each wrap */
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(60px, 1fr));
           align-items: center;
           gap: 6px;
         }
@@ -3849,7 +3849,8 @@ class HaDysonCard extends HTMLElement {
           border: 1px solid var(--dyson-soft-border);
         }
         .sensor-detail-item.compact {
-          width: 74px;
+          width: auto;
+          min-width: 0;
           min-height: 40px;
           border-radius: 999px;
           padding: 5px 7px;

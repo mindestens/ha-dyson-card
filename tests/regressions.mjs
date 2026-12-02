@@ -641,4 +641,7 @@ function storageCard(entity, userValue) {
   assert.doesNotMatch(renderCard(noFilter), /<span>Filter<\/span>/, "the filter chip can be switched off");
 }
 
+assert.match(source, /\.sensor-details-grid\.compact \{[\s\S]*?grid-template-columns: repeat\(auto-fit, minmax\(60px, 1fr\)\);/, "panel chips share one row");
+assert.doesNotMatch(source, /\.sensor-detail-item\.compact \{\s*width: 74px;/, "no fixed chip width that forces a second row");
+
 console.log("regressions passed");
