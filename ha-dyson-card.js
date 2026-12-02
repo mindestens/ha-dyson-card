@@ -200,6 +200,10 @@ class HaDysonCard extends HTMLElement {
     this._optimisticWidth = null;
     this._optimisticSince = null;
     this._optimisticTimer = null;
+    this._directionInFlight = false;
+    this._queuedDirection = null;
+    this._directionFeedback = false;
+    this._directionFeedbackTimer = null;
     this._timerMenuOpen = false;
     this._customTimerOpen = false;
     this._presetEditorOpen = false;
@@ -224,6 +228,12 @@ class HaDysonCard extends HTMLElement {
     this._sensorDetailsOpen = false;
     this._timerNotice = null;
     this._timerNoticeTimer = null;
+  }
+
+  disconnectedCallback() {
+    window.clearTimeout(this._directionFeedbackTimer);
+    this._directionFeedback = false;
+    this._queuedDirection = null;
   }
 
   setConfig(config) {
@@ -868,6 +878,7 @@ class HaDysonCard extends HTMLElement {
   }
 
   _currentWidth(attributes) {
+    if (this._queuedDirection) return this._queuedDirection.width;
     if (this._draggingDial && Number.isFinite(this._draftWidth)) {
       return this._normalizeAngle(this._draftWidth);
     }
@@ -881,6 +892,7 @@ class HaDysonCard extends HTMLElement {
   }
 
   _currentDirection(attributes) {
+    if (this._queuedDirection) return this._queuedDirection.center;
     if (this._draggingDial && Number.isFinite(this._draftDirection)) {
       return this._normalizeAngle(this._draftDirection);
     }
@@ -1999,6 +2011,8 @@ class HaDysonCard extends HTMLElement {
       rendered_width: width,
       pending_active: this._pendingActive(),
       pending_label: this._pendingLabel || "",
+      direction_in_flight: this._directionInFlight,
+      queued_direction: this._queuedDirection ? this._queuedDirection.center : null,
       busy: this._busy,
       dragging: this._draggingDial,
     };
@@ -2207,18 +2221,116 @@ class HaDysonCard extends HTMLElement {
     }
   }
 
-  async _commitDirection(direction, width) {
+  _directionDelay(milliseconds) {
+    return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+  }
+
+  async _waitForDirectionState(entityId, lower, upper, oscillating) {
+    const deadline = Date.now() + 8000;
+    do {
+      const fan = this._stateObj(entityId);
+      if (!fan || fan.state !== "on") throw new Error("Dyson is no longer available or powered on");
+      const bounds = entityId === this._config.entity
+        ? this._currentBounds(fan.attributes || {})
+        : this._extractBounds(fan.attributes || {});
+      const reportedOscillation = this._oscillationEnabled(fan.attributes || {});
+      const lowerShift = bounds ? bounds.lower - lower : null;
+      const upperShift = bounds ? bounds.upper - upper : null;
+      // A sweep may be reported shifted by one degree (device rounding) as long as its width is exact.
+      const endpointsMatch = bounds && lowerShift === upperShift
+        && (lowerShift === 0 || (upper > lower && Math.abs(lowerShift) <= 1));
+      if (endpointsMatch && (oscillating === null || reportedOscillation === oscillating)) return;
+      await this._directionDelay(100);
+    } while (Date.now() < deadline);
+    throw new Error("Dyson did not confirm the saved direction");
+  }
+
+  async _recallSavedDirection(bounds, oscillating, attributes) {
+    if (typeof oscillating !== "boolean") throw new Error("Dyson oscillation state is unknown");
+    const entityId = this._config.entity;
+    const deviceId = this._deviceId();
+    const service = this._hass.callService.bind(this._hass);
+    const angles = (lower, upper) => service("hass_dyson", "set_oscillation_angles", {
+      device_id: deviceId,
+      lower_angle: lower,
+      upper_angle: upper,
+    });
+    if (oscillating) {
+      await angles(bounds.lower, bounds.upper);
+      await this._waitForDirectionState(entityId, bounds.lower, bounds.upper, true);
+      return;
+    }
+    try {
+      // A zero-width command lets a stationary fan travel to the saved angle before stopping.
+      await angles(bounds.center, bounds.center);
+      // Some firmware finishes a zero-width move before the next HA update reports oscillation.
+      await this._waitForDirectionState(entityId, bounds.center, bounds.center, null);
+      const travel = Math.abs(bounds.center - this._sourceDirection(attributes));
+      await this._directionDelay(Math.max(1500, Math.min(7000, travel / 30 * 1000 + 800)));
+      if (bounds.width) {
+        await angles(bounds.lower, bounds.upper);
+        await this._waitForDirectionState(entityId, bounds.lower, bounds.upper, true);
+      }
+    } finally {
+      await service("fan", "oscillate", { entity_id: entityId, oscillating: false });
+    }
+    await this._waitForDirectionState(entityId, bounds.lower, bounds.upper, false);
+  }
+
+  async _runDirectionOperation(operation, direction, width) {
+    const request = { operation, ...this._boundsFromCenterWidth(direction, width) };
+    // Brief feedback acknowledges the tap; device confirmation continues in the background.
+    this._directionFeedback = true;
+    window.clearTimeout(this._directionFeedbackTimer);
+    this._directionFeedbackTimer = window.setTimeout(() => {
+      this._directionFeedback = false;
+      this._render();
+    }, 650);
+    if (this._directionInFlight) {
+      // Only the latest of several quick changes is applied after the current one.
+      this._queuedDirection = request;
+      this._render();
+      return;
+    }
+    this._directionInFlight = true;
+    this._render();
+    try {
+      await operation();
+    } finally {
+      this._directionInFlight = false;
+      const next = this._queuedDirection;
+      this._queuedDirection = null;
+      if (next) {
+        await this._runDirectionOperation(next.operation, next.center, next.width);
+      }
+      this._render();
+    }
+  }
+
+  async _commitDirection(direction, width, options = {}) {
+    return this._runDirectionOperation(
+      () => this._applyDirection(direction, width, options),
+      direction,
+      width,
+    );
+  }
+
+  async _applyDirection(direction, width, { preserveOscillation = false } = {}) {
     const deviceId = this._deviceId();
     if (!this._hass || !deviceId || this._busy) return;
+    const fanState = this._stateObj(this._config.entity);
+    const attributes = fanState?.attributes || {};
+    const fanOn = fanState?.state === "on";
+    // A saved direction never powers on a fan that is off.
+    if (preserveOscillation && !fanOn) return;
+    const previousOscillation = preserveOscillation ? this._oscillationEnabled(attributes) : null;
     const bounds = this._boundsFromCenterWidth(direction, width);
     const { lower, upper, center, width: normalizedWidth } = bounds;
     const directMode = normalizedWidth === 0;
-    const fanOn = this._stateObj(this._config.entity)?.state === "on";
-    const currentDirection = this._currentDirection(this._stateObj(this._config.entity)?.attributes || {});
-    const currentWidth = this._currentWidth(this._stateObj(this._config.entity)?.attributes || {});
+    const currentDirection = this._currentDirection(attributes);
+    const currentWidth = this._currentWidth(attributes);
     if (!this._pendingActive() && this._directionWidthMatches(center, normalizedWidth, currentDirection, currentWidth)) return;
 
-    this._busy = true;
     if (fanOn) {
       this._setPendingDirection(center, normalizedWidth, directMode ? this._t("point_fan") : this._t("apply_angle"));
     } else {
@@ -2227,7 +2339,9 @@ class HaDysonCard extends HTMLElement {
     this._render();
 
     try {
-      if (directMode) {
+      if (preserveOscillation) {
+        await this._recallSavedDirection(bounds, previousOscillation, attributes);
+      } else if (directMode) {
         if (fanOn) {
           await this._hass.callService("fan", "oscillate", {
             entity_id: this._config.entity,
@@ -2269,7 +2383,6 @@ class HaDysonCard extends HTMLElement {
       this._clearOptimisticDirection(false);
       throw error;
     } finally {
-      this._busy = false;
       this._draftDirection = null;
       this._draftWidth = null;
       this._render();
@@ -2600,7 +2713,20 @@ class HaDysonCard extends HTMLElement {
           this._render();
           return;
         }
-        await this._commitDirection(preset.direction, this._currentWidth(attributes));
+        // Read the fan settings at tap time, not the attributes captured at render.
+        const liveAttributes = this._stateObj(this._config.entity)?.attributes || {};
+        const localSweepPending = (this._pendingActive() && Number.isFinite(this._pendingWidth))
+          || (this._optimisticDirectionActive() && Number.isFinite(this._optimisticWidth));
+        // The endpoints can still describe a point move while a nonzero sweep is selected,
+        // so the selected sweep wins unless a sweep change from this card is still settling.
+        const configuredWidth = localSweepPending
+          ? this._currentWidth(liveAttributes)
+          : this._selectSweepWidth() ?? this._widthFromBounds(this._currentBounds(liveAttributes));
+        await this._commitDirection(
+          preset.direction,
+          configuredWidth ?? this._currentWidth(liveAttributes),
+          { preserveOscillation: true },
+        );
       });
     });
 
@@ -2649,13 +2775,21 @@ class HaDysonCard extends HTMLElement {
   }
 
   async _setSweepWidth(width, attributes) {
+    return this._runDirectionOperation(
+      () => this._applySweepWidth(width, this._stateObj(this._config.entity)?.attributes || {}),
+      this._currentDirection(attributes),
+      width,
+    );
+  }
+
+  async _applySweepWidth(width, attributes) {
     if (!this._hass || this._busy) return;
     const normalizedWidth = this._normalizeAngle(width);
     const direction = this._currentDirection(attributes);
     if (!this._pendingActive() && this._normalizeAngle(this._currentWidth(attributes)) === normalizedWidth) return;
 
     if (normalizedWidth === 0) {
-      await this._commitDirection(direction, 0);
+      await this._applyDirection(direction, 0);
       return;
     }
 
@@ -2664,7 +2798,6 @@ class HaDysonCard extends HTMLElement {
     const options = this._stateObj(selectEntity)?.attributes?.options || [];
     if (selectEntity && options.includes(option)) {
       const fanOn = this._stateObj(this._config.entity)?.state === "on";
-      this._busy = true;
       if (fanOn) {
         this._setPendingDirection(direction, normalizedWidth, `${this._t("apply_sweep")} ${option} ${this._t("sweep")}`);
       } else {
@@ -2688,13 +2821,12 @@ class HaDysonCard extends HTMLElement {
         this._clearOptimisticDirection(false);
         throw error;
       } finally {
-        this._busy = false;
         this._render();
       }
       return;
     }
 
-    await this._commitDirection(direction, normalizedWidth);
+    await this._applyDirection(direction, normalizedWidth);
   }
 
   _render() {
@@ -2772,12 +2904,10 @@ class HaDysonCard extends HTMLElement {
     const handle = this._pointForAngle(160, 160, 128, visualCenter);
     const presetWidths = [0, 45, 90, 180, 350];
     const controlReady = Boolean(this._deviceId());
-    const operationActive = this._busy || this._pendingActive();
-    const operationLabel = this._busy
-      ? this._pendingLabel || this._t("applying")
-      : this._pendingActive()
-        ? this._pendingLabel || this._t("waiting_for_device")
-        : "";
+    // Direction and sweep changes only flash the spinner briefly; their device
+    // confirmation runs in the background without blocking the card.
+    const operationActive = this._busy || this._directionFeedback;
+    const operationLabel = this._busy ? this._t("applying") : "";
     const hideUnsupported = Boolean(this._config.hide_unsupported);
     const hideEmptySensors = Boolean(this._config.hide_empty_sensors);
     const sensorDetailLayout = this._sensorDetailLayout();
@@ -3813,7 +3943,7 @@ class HaDysonCard extends HTMLElement {
           margin: -18px auto -1px;
           padding: 2px 10px;
           border-radius: 999px;
-          background: ${operationActive ? "color-mix(in srgb, var(--dyson-color-accent) 10%, transparent)" : "transparent"};
+          background: ${operationLabel ? "color-mix(in srgb, var(--dyson-color-accent) 10%, transparent)" : "transparent"};
           color: var(--secondary-text-color);
           font-size: 0.62rem;
           font-weight: 760;
@@ -4345,7 +4475,7 @@ class HaDysonCard extends HTMLElement {
             </div>
 
             <div class="operation-status" aria-live="polite">
-              ${operationActive ? this._escapeHtml(operationLabel) : ""}
+              ${this._escapeHtml(operationLabel)}
             </div>
 
             ${showModeRow ? `
