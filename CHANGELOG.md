@@ -4,6 +4,21 @@
 
 No unreleased changes.
 
+## 0.1.6 - 2026-12-02
+
+Functional changes ported from upstream (thanhn062/ha-dyson-card 0.2.0 to 0.3.4); look, layout, defaults and preset storage stay as they were.
+
+- Dragging the direction handle is more stable: Home Assistant updates no longer redraw the card under the finger and snap the handle back, the drag no longer scrolls or closes a surrounding popup, and the invisible touch area of the handle is larger (72px).
+- Show the current angle in the centre of the sweep dial while dragging.
+- Saved directions read the current fan settings when tapped, keep the selected sweep width and leave oscillation on or off as it is. A stationary fan first travels to the saved angle and is then stopped again. A saved direction no longer does anything while the fan is off.
+- Direction and sweep changes wait for the fan to report the new angles in the background (up to 8 seconds) and accept a one-degree rounding difference. The card is no longer dimmed and locked while waiting; the wheel spinner only flashes briefly as tap feedback. When several changes are made quickly, only the latest one is applied after the running one.
+- Show a "Dyson unavailable" banner and disable all controls while the fan entity is unavailable.
+- Tapping the temperature, humidity, AQI or filter badge, or any air-quality detail, opens the Home Assistant History view for that sensor for the previous 24 hours. The filter badge opens the filter with the lower remaining life. This replaces the more-info dialog that only PM2.5 and PM10 opened.
+- The filter icon turns amber at 20% remaining life or less and red at 0%; the percentage stays visible.
+- Keep the card height steady while it redraws, so tapping a control no longer makes the dashboard jump toward the top on iOS.
+- With `sensor_detail_layout: inline`, sensor badges and chips wrap onto further rows instead of being clipped in one scrolling row.
+- Add a regression test suite (`node tests/regressions.mjs`) and run it in the validate workflow.
+
 ## 0.1.5 - 2026-12-02
 
 - Find all related entities (AQI, PM2.5, PM10, VOC, NO2, filter life, temperature, humidity, night mode, oscillation controls, sleep timer) by their hass_dyson translation key first (enabled hass_dyson entities only) and use the name hints only as fallback. Before, entities with localized names were missed, for example the HEPA filter life in German ("HEPA-Filter Lebensdauer") and the AQI sensors. The AQI badge prefers the air quality category and falls back to the numeric index.

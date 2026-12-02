@@ -59,9 +59,9 @@ The goal is to make the Dyson feel like a polished Home Assistant appliance cont
 
 ### Controls
 
-- Direction wheel with drag-to-aim control
+- Direction wheel with drag-to-aim control and a live angle readout while dragging
 - Sweep dial presets for direct, 45°, 90°, 180°, and wide sweep
-- Direction presets with custom name and MDI icon
+- Direction presets with custom name and MDI icon; tapping one keeps the current sweep width and oscillation state
 - Vertical airflow speed control with power button
 - Auto mode, night mode, airflow direction, and sleep timer controls
 - Heat, fan-only, and target temperature controls when a climate entity exists
@@ -74,6 +74,7 @@ The goal is to make the Dyson feel like a polished Home Assistant appliance cont
 - Tap any sensor badge or air-quality detail to open its Home Assistant History view (previous 24 hours)
 - AQI color coding when status/value can be mapped
 - Same-device entity discovery from the selected Dyson fan entity
+- Clear "Dyson unavailable" state with disabled controls while the fan entity is unavailable
 - Home Assistant theme-aware light and dark styling
 
 ### Direction Presets

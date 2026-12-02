@@ -1,7 +1,7 @@
 const HA_DYSON_CARD_META = {
   type: "ha-dyson-card",
   name: "HA Dyson Card",
-  version: "0.1.5",
+  version: "0.1.6",
   description: "A Dyson Lovelace card with direct oscillation aiming and cone-width control.",
 };
 
