@@ -186,6 +186,7 @@ class HaDysonCard extends HTMLElement {
     this._draftDirection = null;
     this._draftWidth = null;
     this._draggingDial = false;
+    this._renderPendingAfterDrag = false;
     this._derived = null;
     this._pendingDirection = null;
     this._pendingWidth = null;
@@ -943,6 +944,7 @@ class HaDysonCard extends HTMLElement {
     const direct = wheel.querySelector(".wheel-direct");
     const handleCircle = wheel.querySelector(".wheel-handle");
     const handleHit = wheel.querySelector(".wheel-handle-hit");
+    const directionValue = wheel.querySelector(".wheel-direction-value");
     if (handleCircle) {
       handleCircle.setAttribute("cx", String(handle.x));
       handleCircle.setAttribute("cy", String(handle.y));
@@ -950,6 +952,11 @@ class HaDysonCard extends HTMLElement {
     if (handleHit) {
       handleHit.style.left = `${((handle.x / 320) * 100).toFixed(4)}%`;
       handleHit.style.top = `${((handle.y / 320) * 100).toFixed(4)}%`;
+    }
+    if (directionValue) {
+      // Live readout while dragging; the next full render hides it again.
+      directionValue.textContent = `${bounds.center}°`;
+      directionValue.style.display = this._draggingDial ? "" : "none";
     }
 
     if (bounds.width === 0) {
@@ -2308,8 +2315,10 @@ class HaDysonCard extends HTMLElement {
       this._updateDialPreview(draftDirection, currentWidth);
     };
 
+    // Stop pointer events here so a drag does not scroll or close a surrounding popup.
     handleTarget.addEventListener("pointerdown", (event) => {
       event.preventDefault();
+      event.stopPropagation();
       this._draggingDial = true;
       handleTarget.setPointerCapture?.(event.pointerId);
       updateDraft(event);
@@ -2318,24 +2327,42 @@ class HaDysonCard extends HTMLElement {
     handleTarget.addEventListener("pointermove", (event) => {
       if (!this._draggingDial) return;
       event.preventDefault();
+      event.stopPropagation();
       updateDraft(event);
     });
 
     const finish = async (event) => {
       if (!this._draggingDial) return;
       event.preventDefault();
-      this._draggingDial = false;
-      handleTarget.releasePointerCapture?.(event.pointerId);
+      event.stopPropagation();
       updateDraft(event);
+      this._draggingDial = false;
+      if (handleTarget.hasPointerCapture?.(event.pointerId)) {
+        handleTarget.releasePointerCapture(event.pointerId);
+      }
       await this._commitDirection(draftDirection, currentWidth);
+      // Replays a render suppressed during the drag and hides the live readout,
+      // also when the drag ended on the current direction and nothing was sent.
+      this._render();
     };
 
-    handleTarget.addEventListener("pointerup", finish);
-    handleTarget.addEventListener("pointercancel", () => {
+    const abort = () => {
       this._draggingDial = false;
       this._draftDirection = null;
       this._draftWidth = null;
       this._render();
+    };
+
+    handleTarget.addEventListener("pointerup", finish);
+    handleTarget.addEventListener("pointercancel", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      abort();
+    });
+    handleTarget.addEventListener("lostpointercapture", (event) => {
+      if (!this._draggingDial) return;
+      event.stopPropagation();
+      abort();
     });
   }
 
@@ -2672,6 +2699,13 @@ class HaDysonCard extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot) return;
+    // Home Assistant state updates must not replace the DOM under an active drag;
+    // the suppressed render is replayed once the pointer is released.
+    if (this._draggingDial) {
+      this._renderPendingAfterDrag = true;
+      return;
+    }
+    this._renderPendingAfterDrag = false;
 
     const existingDebugPanel = this.shadowRoot.querySelector(".debug-panel");
     if (existingDebugPanel) {
@@ -3168,8 +3202,8 @@ class HaDysonCard extends HTMLElement {
           position: absolute;
           left: ${((handle.x / 320) * 100).toFixed(4)}%;
           top: ${((handle.y / 320) * 100).toFixed(4)}%;
-          width: 52px;
-          height: 52px;
+          width: 72px;
+          height: 72px;
           transform: translate(-50%, -50%);
           border: 0;
           border-radius: 999px;
@@ -3745,6 +3779,31 @@ class HaDysonCard extends HTMLElement {
           box-shadow: none;
           text-shadow: 0 0 10px color-mix(in srgb, var(--dyson-color-accent) 24%, transparent);
         }
+        .wheel-direction-value {
+          position: absolute;
+          left: 50%;
+          top: 50%;
+          transform: translate(-50%, -50%);
+          z-index: 2;
+          min-width: 54px;
+          height: 54px;
+          padding: 0 9px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border: 1px solid var(--dyson-border);
+          border: 1px solid color-mix(in srgb, var(--dyson-color-accent) 30%, var(--dyson-border));
+          border-radius: 999px;
+          background: var(--dyson-raised-bg);
+          background: color-mix(in srgb, var(--dyson-raised-bg) 76%, transparent);
+          color: var(--primary-text-color);
+          box-shadow: var(--dyson-shadow);
+          font-size: 1rem;
+          font-weight: 900;
+          letter-spacing: -0.02em;
+          font-variant-numeric: tabular-nums;
+          pointer-events: none;
+        }
         .operation-status {
           min-height: 8px;
           display: inline-flex;
@@ -4269,6 +4328,7 @@ class HaDysonCard extends HTMLElement {
                 <div class="wheel-center-info">
                   <div class="sweep-dial sweep-dial-active-${bounds.width}" aria-label="Sweep presets">
                     ${(hideUnsupported && !controlReady) ? "" : presetWidths.map((preset) => this._renderSweepButton(preset, bounds.width, !controlReady)).join("")}
+                    <span class="wheel-direction-value" aria-hidden="true" style="display:none;">${bounds.center}°</span>
                   </div>
                 </div>
               </div>
