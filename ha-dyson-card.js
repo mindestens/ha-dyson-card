@@ -2861,6 +2861,16 @@ class HaDysonCard extends HTMLElement {
     }
     this._renderPendingAfterDrag = false;
 
+    // Keep the card's height while the new ha-card renders its slot.
+    // Otherwise WebKit (iOS) clamps the dashboard scroll position during the swap.
+    const lockedHeight = this.offsetHeight;
+    if (lockedHeight) {
+      this.style.minHeight = `${lockedHeight}px`;
+      requestAnimationFrame(() => {
+        this.style.minHeight = "";
+      });
+    }
+
     const existingDebugPanel = this.shadowRoot.querySelector(".debug-panel");
     if (existingDebugPanel) {
       this._debugPanelOpen = existingDebugPanel.open;
@@ -2981,7 +2991,7 @@ class HaDysonCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host {
-          display: block;
+          display: flow-root;
         }
         *,
         *::before,
@@ -3591,12 +3601,13 @@ class HaDysonCard extends HTMLElement {
           line-height: 1;
           z-index: 1;
         }
-        .wheel-sensor-strip:not(.expanded) {
+        .wheel-sensor-strip:not(.expanded):not(.sensor-layout-inline) {
           flex-wrap: nowrap;
           overflow-x: auto;
+          justify-content: safe center;
           scrollbar-width: none;
         }
-        .wheel-sensor-strip:not(.expanded)::-webkit-scrollbar {
+        .wheel-sensor-strip:not(.expanded):not(.sensor-layout-inline)::-webkit-scrollbar {
           display: none;
         }
         .sensor-more-button {
@@ -4502,7 +4513,7 @@ class HaDysonCard extends HTMLElement {
 
           <div class="control-shell">
             ${showSensorStrip ? `
-              <div class="wheel-sensor-strip ${this._sensorDetailsOpen ? "expanded" : ""}">
+              <div class="wheel-sensor-strip sensor-layout-${sensorDetailLayout} ${this._sensorDetailsOpen ? "expanded" : ""}">
                 ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`) : ""}
                 ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`) : ""}
                 ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`) : ""}
