@@ -18,6 +18,7 @@ Functional changes ported from upstream (thanhn062/ha-dyson-card 0.2.0 to 0.3.4)
 - Keep the card height steady while it redraws, so tapping a control no longer makes the dashboard jump toward the top on iOS.
 - With `sensor_detail_layout: inline`, sensor badges and chips wrap onto further rows instead of being clipped in one scrolling row.
 - Add a regression test suite (`node tests/regressions.mjs`) and run it in the validate workflow.
+- Fix: saved directions are restored from Home Assistant user data again when the browser storage is empty. The card read Home Assistant's reply without unwrapping its `value`, so the copy in Home Assistant was never used (since 0.1.4).
 
 ## 0.1.5 - 2026-12-02
 

@@ -1682,7 +1682,9 @@ class HaDysonCard extends HTMLElement {
         key: this._presetUserDataKey(),
         default_value: null,
       });
-      return this._parseDirectionPresetPayload(data);
+      // Home Assistant wraps the stored value: { value: <payload> }
+      const payload = data && Object.prototype.hasOwnProperty.call(data, "value") ? data.value : data;
+      return this._parseDirectionPresetPayload(payload);
     } catch (_error) {
       return { presets: [], updatedAt: 0 };
     }

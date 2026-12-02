@@ -583,4 +583,18 @@ function storageCard(entity, userValue) {
   assert.equal(card._presetUserDataKey(), "direction-presets:fan.save");
 }
 
+{
+  // Browser storage lost (new device, cleared cache): presets come back from HA user data
+  const { card, writes } = storageCard("fan.recover", {
+    version: 1,
+    updated_at: 3000,
+    presets: [{ id: "desk", name: "Desk", icon: "mdi:desk", direction: 90 }],
+  });
+  localStorage.removeItem(card._presetStorageKey());
+  await card._hydrateDirectionPresets(true);
+  assert.deepEqual(JSON.parse(JSON.stringify(card._directionPresets())), [{ id: "desk", name: "Desk", icon: "mdi:desk", direction: 90 }], "presets are restored from HA user data");
+  assert.equal(writes.at(-1).presets[0].name, "Desk", "the HA copy is kept, not overwritten with an empty list");
+  assert.equal(JSON.parse(localStorage.getItem(card._presetStorageKey())).presets[0].name, "Desk", "browser storage is refilled from HA");
+}
+
 console.log("regressions passed");
