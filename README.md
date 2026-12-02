@@ -200,7 +200,7 @@ The default badge row shows the values most useful at a glance:
 | Temperature | Ambient temperature reported by the Dyson device. |
 | Humidity | Ambient relative humidity. |
 | AQI | Air Quality Index or category exposed by the integration. |
-| Filter life | Remaining HEPA/carbon filter life percentage. |
+| Filter life | Remaining HEPA/carbon filter life percentage (the lower of both). The icon turns amber at 20% or less and red at 0%. |
 
 The `More` section expands air-quality details when matching sensors exist:
 

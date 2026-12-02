@@ -1378,6 +1378,14 @@ class HaDysonCard extends HTMLElement {
     return Math.min(...values);
   }
 
+  // Icon colour only: amber at 20% remaining or less, red when a filter is used up.
+  _filterTone(percent) {
+    if (!Number.isFinite(percent)) return "";
+    if (percent <= 0) return "due";
+    if (percent <= 20) return "low";
+    return "";
+  }
+
   // The filter badge shows the lowest remaining life, so its history follows that filter.
   _filterHistoryEntity() {
     return this._filterEntities()
@@ -2897,6 +2905,7 @@ class HaDysonCard extends HTMLElement {
     const aqiTone = aqiItem ? this._qualityTone(this._qualityLabel(aqiItem.raw)) : "neutral";
     const speedPercent = this._currentSpeed(attributes);
     const filterPercent = this._filterPercent();
+    const filterTone = this._filterTone(filterPercent);
     const timerLabel = this._timerLabel(attributes);
     const sleepTimerMaxMinutes = this._sleepTimerMaxMinutes();
     const activeTimer = Number(attributes.sleep_timer || 0);
@@ -3710,6 +3719,12 @@ class HaDysonCard extends HTMLElement {
         .sensor-filter ha-icon {
           justify-self: center;
         }
+        .sensor-filter.low ha-icon {
+          color: var(--dyson-color-warning);
+        }
+        .sensor-filter.due ha-icon {
+          color: var(--dyson-color-error);
+        }
         .sensor-details-panel {
           display: grid;
           gap: 8px;
@@ -4491,7 +4506,7 @@ class HaDysonCard extends HTMLElement {
                 ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`) : ""}
                 ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`) : ""}
                 ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`) : ""}
-                ${showFilterBadge ? this._renderSensorHistoryBadge("sensor-filter", this._t("filter_life"), this._filterHistoryEntity(), `<ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}`) : ""}
+                ${showFilterBadge ? this._renderSensorHistoryBadge(`sensor-filter ${filterTone}`, this._t("filter_life"), this._filterHistoryEntity(), `<ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}`) : ""}
                 ${sensorDetailLayout === "inline" ? this._renderInlineSensorDetails(inlineSensorDetails) : ""}
                 ${showSensorMoreButton ? `
                   <button class="sensor-more-button ${this._sensorDetailsOpen ? "active" : ""}" data-sensor-more aria-label="${this._sensorDetailsOpen ? this._t("hide_sensor_details") : this._t("show_more_sensors")}">
