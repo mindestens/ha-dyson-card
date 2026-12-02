@@ -25,21 +25,19 @@ This is a frontend card only. It does not replace the Dyson integration; it uses
   <img src=".github/images/ha-dyson-card-preview-2026-07-17.png" alt="HA Dyson Card current UI preview" width="390">
 </p>
 
-## Recent Improvements Summary
+## What's New in 0.1.6
 
-This version combines the latest control, reliability, and theme improvements:
+- Works in any Home Assistant language: entities are found by their `hass_dyson` translation key, and sensor values are shown the way Home Assistant formats them (for example "Gut", "7 µg/m³").
+- Choose which values the card shows (`sensors`, also in the card editor).
+- Filter life is a coloured chip next to the air-quality values (green, amber at 20% or less, red at 0%).
+- Air-quality chips share one row; the details panel no longer overflows the card.
+- Tap a sensor badge or chip to open its Home Assistant History (previous 24 hours).
+- More reliable direction dragging and saved-direction recall, with a live angle readout while dragging.
+- Clear "Dyson unavailable" state.
+- Saved directions are restored from Home Assistant user data again when the browser storage is empty.
+- Regression test suite, run in CI.
 
-- Sleep timer polish with quick presets when idle, centered countdown while running, and cancel action.
-- Custom timer input changed to minutes (`1..480`) with improved locale labels.
-- Friendly max-limit warning message for invalid timer values, including localized DE/EN wording.
-- Auto-focus on the custom minutes field when opening the `+` timer input.
-- Better timer parsing for multiple duration formats and safer active-timer detection.
-- Service fallback to `number.set_value` / `input_number.set_value` when no Dyson device id is present.
-- Case-insensitive Auto mode handling with a safe non-Auto fallback when disabling Auto.
-- Optional cleanup flags (`hide_unsupported`, `hide_empty_sensors`) and smarter sensor detail toggling.
-- Improved same-device entity discovery, including localized naming patterns.
-- Card-wide theme tokenization and removal of rigid dark-mode overrides.
-- Progressive CSS fallbacks for environments with limited `color-mix` support.
+See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ## Why This Card?
 
@@ -59,9 +57,9 @@ The goal is to make the Dyson feel like a polished Home Assistant appliance cont
 
 ### Controls
 
-- Direction wheel with drag-to-aim control
+- Direction wheel with drag-to-aim control and a live angle readout while dragging
 - Sweep dial presets for direct, 45°, 90°, 180°, and wide sweep
-- Direction presets with custom name and MDI icon
+- Direction presets with custom name and MDI icon; tapping one keeps the current sweep width and oscillation state
 - Vertical airflow speed control with power button
 - Auto mode, night mode, airflow direction, and sleep timer controls
 - Heat, fan-only, and target temperature controls when a climate entity exists
@@ -69,11 +67,14 @@ The goal is to make the Dyson feel like a polished Home Assistant appliance cont
 
 ### Live Information
 
-- Compact badges for temperature, humidity, AQI, and filter life
-- Expandable air-quality details for AQI, PM2.5, PM10, VOC, and NO2
-- Tap PM2.5 and PM10 chips to open the Home Assistant entity history view
-- AQI color coding when status/value can be mapped
-- Same-device entity discovery from the selected Dyson fan entity
+- Compact badges for temperature and humidity; an AQI badge while the air-quality details are collapsed
+- Air-quality details for AQI, PM2.5, PM10, VOC, NO2 and filter life, in one row of coloured chips
+- Choose which values are shown with the `sensors` option or in the card editor
+- Values use Home Assistant's own formatting, so states are translated and numbers and units follow your locale
+- Tap any sensor badge or detail chip to open its Home Assistant History view (previous 24 hours)
+- Hovering a badge shows what its value is (for example "Temperature: 21.5 °C")
+- Entities of the same device are found by their `hass_dyson` translation key, independent of the UI language and entity names; name hints are only a fallback
+- Clear "Dyson unavailable" state with disabled controls while the fan entity is unavailable
 - Home Assistant theme-aware light and dark styling
 
 ### Direction Presets
@@ -92,7 +93,9 @@ Presets are stored in browser `localStorage` under a key scoped to the fan entit
 ha-dyson-card:direction-presets:<fan entity>
 ```
 
-When available, the card also mirrors presets into Home Assistant frontend user data for the current Home Assistant user. This allows presets to be restored after browser storage loss and reused on other devices or browsers signed in as the same user.
+When available, the card also mirrors presets into Home Assistant frontend user data for the current Home Assistant user (key `direction-presets:<fan entity>`). This allows presets to be restored after browser storage loss and reused on other devices or browsers signed in as the same user. The newer copy wins.
+
+Tapping a saved direction reads the fan's current settings, keeps the selected sweep width and oscillation state, and waits in the background until the fan reports the new angle. Saved directions do nothing while the fan is off.
 
 Direction presets are user-scoped and can differ across Home Assistant users. They are not global/shared presets across all users by default.
 
@@ -142,11 +145,12 @@ airflow_control_side: right
 | `language` | string | auto | Optional UI language override (for example `de` or `en`). If omitted, the card follows the Home Assistant/frontend locale. |
 | `hide_unsupported` | boolean | `false` | Hides controls and info chips that are unavailable on the selected device instead of showing them as disabled/empty. |
 | `hide_empty_sensors` | boolean | `false` | Hides sensor badges with empty values (`unknown`, `unavailable`, or missing values). |
+| `sensors` | list | all | Values to show: `aqi`, `pm25`, `pm10`, `voc`, `no2`, `filter`, `temperature`, `humidity` (only those the device provides). No selection shows all. Also selectable in the card editor. |
 | `sensor_more_button_threshold` | number | `4` | Shows the More/Less sensor toggle only when the visible sensor item count is greater than this value. |
 | `sensor_detail_layout` | `inline` or `panel` | `panel` | Forces where sensor details are rendered: inline in the top strip or in the details panel. |
 | `show_debug` | boolean | `false` | Shows an expandable in-card debug panel with live entity and preset sync diagnostics. |
 
-Example with both cleanup options enabled:
+Example with both cleanup options and a value selection:
 
 ```yaml
 type: custom:ha-dyson-card
@@ -156,8 +160,13 @@ airflow_control_side: right
 language: de
 hide_unsupported: true
 hide_empty_sensors: true
+sensors:
+  - aqi
+  - pm25
+  - pm10
+  - filter
 sensor_more_button_threshold: 5
-sensor_detail_layout: inline
+sensor_detail_layout: panel
 ```
 
 ## Debug Panel
@@ -193,26 +202,30 @@ When enabled, the card shows a `Live Dyson Debug` section at the bottom.
 
 ## Sensors
 
-The default badge row shows the values most useful at a glance:
+The badge row shows the values most useful at a glance:
 
 | Badge | Meaning |
 | --- | --- |
 | Temperature | Ambient temperature reported by the Dyson device. |
 | Humidity | Ambient relative humidity. |
-| AQI | Air Quality Index or category exposed by the integration. |
-| Filter life | Remaining HEPA/carbon filter life percentage. |
+| AQI | Air quality category (or index). Shown as a badge only while the air-quality details are collapsed behind `More`; otherwise AQI is in the details. |
 
-The `More` section expands air-quality details when matching sensors exist:
+The air-quality details show these values when matching sensors exist:
 
 | Detail | Meaning |
 | --- | --- |
-| AQI | Air Quality Index. Higher values or worse categories usually mean poorer air quality. |
+| AQI | Air quality category (for example Good/Gut) or index. Higher values or worse categories mean poorer air quality. |
 | PM2.5 | Fine particulate matter around 2.5 microns. |
 | PM10 | Larger particulate matter around 10 microns. |
 | VOC | Volatile Organic Compounds from sources like cooking, cleaning products, smoke, or materials. |
 | NO2 | Nitrogen dioxide, commonly associated with combustion sources. |
+| Filter | Remaining HEPA/carbon filter life (the lower of both): green above 20%, amber at 20% or less, red at 0%. |
 
-Tapping `PM2.5` or `PM10` opens the more-info/history dialog for the corresponding entity.
+The chips share one row; more values than fit (about 60px per chip) wrap into a second row. Chip colours are computed from the raw sensor state, so translated or localized values (for example "1.234 µg/m³") do not change the colour.
+
+Use `sensors` (or "Shown values" in the card editor) to pick which values appear. Values the device does not provide are never shown.
+
+Tapping a badge or a detail chip opens the Home Assistant History view for that sensor, starting 24 hours back. The filter chip opens the filter with the lower remaining percentage.
 
 ## Model Compatibility
 
@@ -266,16 +279,20 @@ Save or rename one direction preset, then reload Home Assistant and open the das
 
 ## Development
 
-Run the syntax check locally:
+Run the syntax check and the regression tests locally (Node 24 or newer):
 
 ```bash
 node --check ha-dyson-card.js
+node tests/regressions.mjs
 ```
+
+The tests run the card in a sandbox with a stubbed Home Assistant (registry, states, user data) and cover entity discovery, value formatting, chips and badges, history links, preset storage and recall, dragging and the unavailable state.
 
 The GitHub workflow runs:
 
 - HACS plugin validation
 - JavaScript syntax validation on Node 24
+- The regression tests
 
 ## Credits
 

@@ -1,7 +1,7 @@
 const HA_DYSON_CARD_META = {
   type: "ha-dyson-card",
   name: "HA Dyson Card",
-  version: "0.1.4",
+  version: "0.1.6",
   description: "A Dyson Lovelace card with direct oscillation aiming and cone-width control.",
 };
 
@@ -97,6 +97,25 @@ class HaDysonCard extends HTMLElement {
           },
         },
         {
+          name: "sensors",
+          selector: {
+            select: {
+              multiple: true,
+              mode: "list",
+              options: [
+                { value: "aqi", label: "AQI" },
+                { value: "pm25", label: "PM2.5" },
+                { value: "pm10", label: "PM10" },
+                { value: "voc", label: "VOC" },
+                { value: "no2", label: "NO2" },
+                { value: "filter", label: t("Filter", "Filter") },
+                { value: "temperature", label: t("Temperatur", "Temperature") },
+                { value: "humidity", label: t("Luftfeuchtigkeit", "Humidity") },
+              ],
+            },
+          },
+        },
+        {
           name: "sensor_more_button_threshold",
           selector: {
             text: {},
@@ -133,6 +152,8 @@ class HaDysonCard extends HTMLElement {
             return t("Nicht unterstützte Steuerelemente ausblenden", "Hide unsupported controls");
           case "hide_empty_sensors":
             return t("Leere Sensor-Abzeichen ausblenden", "Hide empty sensor badges");
+          case "sensors":
+            return t("Angezeigte Werte", "Shown values");
           case "sensor_more_button_threshold":
             return t("Schwellwert für Mehr-Button", "Sensor more button threshold");
           case "sensor_detail_layout":
@@ -150,7 +171,6 @@ class HaDysonCard extends HTMLElement {
             );
           case "hide_unsupported":
             return t(
-              "Wenn aktiv, werden nicht verfuegbare Steuerelemente und Info-Chips komplett ausgeblendet.",
               "Wenn aktiv, werden nicht verfügbare Steuerelemente und Info-Chips komplett ausgeblendet.",
               "When enabled, controls and info chips are fully hidden if unavailable on the selected device."
             );
@@ -159,9 +179,13 @@ class HaDysonCard extends HTMLElement {
               "Wenn aktiv, werden Sensor-Abzeichen ohne Wert ausgeblendet.",
               "When enabled, sensor badges with no value are hidden (for example unknown, unavailable, or missing values)."
             );
+          case "sensors":
+            return t(
+              "Welche Werte die Card zeigt (sofern das Gerät sie liefert). Keine Auswahl = alle.",
+              "Which values the card shows (if the device provides them). No selection = all."
+            );
           case "sensor_more_button_threshold":
             return t(
-              "Zeigt den Mehr/Weniger-Button nur, wenn mehr Sensorwerte sichtbar sind als dieser Wert.",
               "Zeigt den Mehr/Weniger-Button nur, wenn mehr Sensorwerte sichtbar sind als dieser Wert.",
               "Show the More/Less button only when visible sensor items are greater than this value."
             );
@@ -186,6 +210,7 @@ class HaDysonCard extends HTMLElement {
     this._draftDirection = null;
     this._draftWidth = null;
     this._draggingDial = false;
+    this._renderPendingAfterDrag = false;
     this._derived = null;
     this._pendingDirection = null;
     this._pendingWidth = null;
@@ -199,6 +224,10 @@ class HaDysonCard extends HTMLElement {
     this._optimisticWidth = null;
     this._optimisticSince = null;
     this._optimisticTimer = null;
+    this._directionInFlight = false;
+    this._queuedDirection = null;
+    this._directionFeedback = false;
+    this._directionFeedbackTimer = null;
     this._timerMenuOpen = false;
     this._customTimerOpen = false;
     this._presetEditorOpen = false;
@@ -225,12 +254,22 @@ class HaDysonCard extends HTMLElement {
     this._timerNoticeTimer = null;
   }
 
+  disconnectedCallback() {
+    window.clearTimeout(this._directionFeedbackTimer);
+    this._directionFeedback = false;
+    this._queuedDirection = null;
+  }
+
   setConfig(config) {
     if (!config?.entity) {
       throw new Error("Entity is required");
     }
     const hideUnsupported = config.hide_unsupported === true || String(config.hide_unsupported).toLowerCase() === "true";
     const hideEmptySensors = config.hide_empty_sensors === true || String(config.hide_empty_sensors).toLowerCase() === "true";
+    const knownSensors = ["aqi", "pm25", "pm10", "voc", "no2", "filter", "temperature", "humidity"];
+    const sensorList = (Array.isArray(config.sensors) ? config.sensors : String(config.sensors ?? "").split(","))
+      .map((value) => String(value).trim().toLowerCase())
+      .filter((value) => knownSensors.includes(value));
     const thresholdValue = Number(config.sensor_more_button_threshold);
     const sensorMoreButtonThreshold = Number.isFinite(thresholdValue) ? this._clamp(Math.round(thresholdValue), 1, 20) : 4;
     this._config = {
@@ -244,6 +283,7 @@ class HaDysonCard extends HTMLElement {
     };
     this._config.hide_unsupported = hideUnsupported;
     this._config.hide_empty_sensors = hideEmptySensors;
+    this._config.sensors = sensorList.length ? sensorList : null;
     this._config.sensor_more_button_threshold = sensorMoreButtonThreshold;
     this._derived = null;
     this._timerMenuOpen = false;
@@ -347,29 +387,52 @@ class HaDysonCard extends HTMLElement {
     const deviceId = fanEntry?.device_id || null;
     const sameDevice = deviceId ? entries.filter((entry) => entry.device_id === deviceId) : [];
     const device = deviceEntries.find((entry) => entry.id === deviceId) || null;
+    // translation_key does not depend on the UI language, unlike names and entity ids
+    const translationKeyEntities = sameDevice.reduce((map, entry) => {
+      if (entry.disabled_by || entry.platform !== "hass_dyson") return map;
+      const key = entry.translation_key ? `${entry.entity_id.split(".")[0]}.${entry.translation_key}` : "";
+      // On duplicate keys prefer an entity that currently has a state (skips orphaned registry entries)
+      if (key && (!map[key] || (!this._hass?.states?.[map[key]] && this._hass?.states?.[entry.entity_id]))) {
+        map[key] = entry.entity_id;
+      }
+      return map;
+    }, {});
+    const byKey = (domain, keys) => keys.map((key) => translationKeyEntities[`${domain}.${key}`]).find(Boolean) || "";
+    // Translation key first, English/German name hints as fallback for other integrations or old versions
+    const find = (domain, keys, hints) => byKey(domain, keys) || this._findEntityByHints(sameDevice, domain, hints);
 
     return {
       deviceId,
       device,
-      temperatureEntity: this._findEntityByHints(sameDevice, "sensor", ["temperature"]),
-      humidityEntity: this._findEntityByHints(sameDevice, "sensor", ["humidity"]),
-      airQualityEntity: this._findEntityByHints(sameDevice, "sensor", ["air_quality_category", "air_quality", "aqi", "pm25", "pm2_5", "pm10", "no2", "voc"]),
-      vocEntity: this._findEntityByHints(sameDevice, "sensor", ["voc"]),
-      hepaFilterEntity: this._findEntityByHints(sameDevice, "sensor", ["hepa_filter_life", "hepa filter life"]),
-      carbonFilterEntity: this._findEntityByHints(sameDevice, "sensor", ["carbon_filter_life", "carbon filter life"]),
-      nightModeEntity: this._findEntityByHints(sameDevice, "switch", ["night mode", "night_mode", "nachtmodus", "nacht modus"]),
+      temperatureEntity: find("sensor", ["temperature"], ["temperature"]),
+      humidityEntity: find("sensor", ["humidity"], ["humidity"]),
+      airQualityEntity: find("sensor", ["aqi_category", "aqi"], ["air_quality_category", "air_quality", "aqi", "pm25", "pm2_5", "pm10", "no2", "voc"]),
+      vocEntity: find("sensor", ["voc"], ["voc"]),
+      hepaFilterEntity: find("sensor", ["hepa_filter_life"], ["hepa_filter_life", "hepa filter life"]),
+      carbonFilterEntity: find("sensor", ["carbon_filter_life"], ["carbon_filter_life", "carbon filter life"]),
+      nightModeEntity: find("switch", ["night_mode"], ["night mode", "night_mode", "nachtmodus", "nacht modus"]),
       climateEntity: this._findFirstEntity(sameDevice, "climate"),
-      oscillationSelectEntity: this._findEntityByHints(sameDevice, "select", ["oscillation", "oszillation"]),
-      oscillationLowEntity: this._findEntityByHints(sameDevice, "number", ["oscillation low angle", "oscillation low", "oszillations unterwinkel", "unterwinkel"]),
-      oscillationHighEntity: this._findEntityByHints(sameDevice, "number", ["oscillation high angle", "oscillation high", "oszillations oberwinkel", "oberwinkel"]),
-      oscillationCenterEntity: this._findEntityByHints(sameDevice, "number", ["oscillation center angle", "oscillation center", "oszillations mittelwinkel", "mittelwinkel"]),
-      oscillationSpanEntity: this._findEntityByHints(sameDevice, "number", ["oscillation angle", "oscillation span", "oszillationswinkel", "winkel"]),
-      sleepTimerEntity: this._findEntityByHints(sameDevice, "number", ["sleep timer", "sleep_timer", "schlaftimer", "schlaf timer"]),
+      oscillationSelectEntity: find("select", ["oscillation_mode", "oscillation"], ["oscillation", "oszillation"]),
+      oscillationLowEntity: find("number", ["oscillation_low_angle"], ["oscillation low angle", "oscillation low", "oszillations unterwinkel", "unterwinkel"]),
+      oscillationHighEntity: find("number", ["oscillation_high_angle"], ["oscillation high angle", "oscillation high", "oszillations oberwinkel", "oberwinkel"]),
+      oscillationCenterEntity: find("number", ["oscillation_center_angle"], ["oscillation center angle", "oscillation center", "oszillations mittelwinkel", "mittelwinkel"]),
+      oscillationSpanEntity: find("number", ["oscillation_angle_span"], ["oscillation angle", "oscillation span", "oszillationswinkel", "winkel"]),
+      sleepTimerEntity: find("number", ["sleep_timer"], ["sleep timer", "sleep_timer", "schlaftimer", "schlaf timer"]),
       relatedEntities: sameDevice
         .map((entry) => entry.entity_id)
         .filter(Boolean)
         .sort(),
+      translationKeyEntities,
     };
+  }
+
+  _entityByTranslationKey(domain, keys) {
+    const map = this._derived?.translationKeyEntities || {};
+    for (const key of keys) {
+      const entityId = map[`${domain}.${key}`];
+      if (entityId) return entityId;
+    }
+    return "";
   }
 
   _normalizeSearchText(value) {
@@ -844,6 +907,7 @@ class HaDysonCard extends HTMLElement {
   }
 
   _currentWidth(attributes) {
+    if (this._queuedDirection) return this._queuedDirection.width;
     if (this._draggingDial && Number.isFinite(this._draftWidth)) {
       return this._normalizeAngle(this._draftWidth);
     }
@@ -857,6 +921,7 @@ class HaDysonCard extends HTMLElement {
   }
 
   _currentDirection(attributes) {
+    if (this._queuedDirection) return this._queuedDirection.center;
     if (this._draggingDial && Number.isFinite(this._draftDirection)) {
       return this._normalizeAngle(this._draftDirection);
     }
@@ -920,6 +985,7 @@ class HaDysonCard extends HTMLElement {
     const direct = wheel.querySelector(".wheel-direct");
     const handleCircle = wheel.querySelector(".wheel-handle");
     const handleHit = wheel.querySelector(".wheel-handle-hit");
+    const directionValue = wheel.querySelector(".wheel-direction-value");
     if (handleCircle) {
       handleCircle.setAttribute("cx", String(handle.x));
       handleCircle.setAttribute("cy", String(handle.y));
@@ -927,6 +993,11 @@ class HaDysonCard extends HTMLElement {
     if (handleHit) {
       handleHit.style.left = `${((handle.x / 320) * 100).toFixed(4)}%`;
       handleHit.style.top = `${((handle.y / 320) * 100).toFixed(4)}%`;
+    }
+    if (directionValue) {
+      // Live readout while dragging; the next full render hides it again.
+      directionValue.textContent = `${bounds.center}°`;
+      directionValue.style.display = this._draggingDial ? "" : "none";
     }
 
     if (bounds.width === 0) {
@@ -1039,6 +1110,10 @@ class HaDysonCard extends HTMLElement {
       hide_debug: "Debug ausblenden",
       air_quality: "Luftqualität",
       open_history_for: "Verlauf öffnen: {label}",
+      temperature: "Temperatur",
+      humidity: "Luftfeuchtigkeit",
+      filter_life: "Filter-Lebensdauer",
+      filter: "Filter",
       debug_source_init: "Initialisierung",
       debug_source_empty: "Keine Voreinstellungen gespeichert",
       debug_source_local: "Nur lokal",
@@ -1052,6 +1127,8 @@ class HaDysonCard extends HTMLElement {
       debug_never: "nie",
       debug_issue_none: "keine",
       debug_no_presets_yet: "Noch keine Voreinstellungen gespeichert",
+      device_unavailable: "Dyson nicht verfügbar",
+      device_unavailable_help: "Die Verbindung zum Gerät ist unterbrochen. Die Steuerung ist deaktiviert, bis es wieder erreichbar ist.",
     };
 
     const en = {
@@ -1107,6 +1184,10 @@ class HaDysonCard extends HTMLElement {
       hide_debug: "Hide debug",
       air_quality: "Air Quality",
       open_history_for: "Open history: {label}",
+      temperature: "Temperature",
+      humidity: "Humidity",
+      filter_life: "Filter life",
+      filter: "Filter",
       debug_source_init: "Initializing",
       debug_source_empty: "No presets saved",
       debug_source_local: "Local only",
@@ -1120,6 +1201,8 @@ class HaDysonCard extends HTMLElement {
       debug_never: "never",
       debug_issue_none: "none",
       debug_no_presets_yet: "No direction presets saved yet",
+      device_unavailable: "Dyson unavailable",
+      device_unavailable_help: "The device is disconnected. Controls will return when it is reachable again.",
     };
 
     const dict = this._localeCode().startsWith("de") ? de : en;
@@ -1142,15 +1225,26 @@ class HaDysonCard extends HTMLElement {
   _sensorDetailValue(entityId) {
     const stateObj = this._stateObj(entityId);
     if (!stateObj || ["unknown", "unavailable"].includes(stateObj.state)) return null;
+    if (typeof this._hass?.formatEntityState === "function") {
+      try {
+        return this._hass.formatEntityState(stateObj);
+      } catch (_error) {
+        // Fall back to the raw state below.
+      }
+    }
     const unit = stateObj.attributes?.unit_of_measurement || "";
     return `${stateObj.state}${unit}`;
   }
 
-  _sensorDetailItem(label, hints, domain = "sensor") {
-    const entityId = this._findRelatedEntitiesByHints(domain, hints)[0];
+  _sensorDetailItem(label, hints, domain = "sensor", translationKeys = []) {
+    const entityId =
+      this._entityByTranslationKey(domain, translationKeys) ||
+      this._findRelatedEntitiesByHints(domain, hints)[0];
     const value = this._sensorDetailValue(entityId);
     if (!entityId || !value) return null;
-    return { label, value, entityId };
+    // Colours are computed from the raw state; value may be translated or localized
+    const raw = this._stateObj(entityId)?.state ?? value;
+    return { label, value, raw, entityId };
   }
 
   _sensorDetailGroups() {
@@ -1160,11 +1254,12 @@ class HaDysonCard extends HTMLElement {
         title: this._t("air_quality"),
         icon: "mdi:air-filter",
         items: [
-          this._sensorDetailItem("AQI", ["aqi", "air_quality", "air quality"]),
-          this._sensorDetailItem("PM2.5", ["pm25", "pm2_5", "p25r", "pm2.5"]),
-          this._sensorDetailItem("PM10", ["pm10", "p10r"]),
-          this._sensorDetailItem("VOC", ["voc", "vact", "va10"]),
-          this._sensorDetailItem("NO2", ["no2", "nox", "noxl"]),
+          this._sensorShown("aqi") ? this._sensorDetailItem("AQI", ["aqi", "air_quality", "air quality"], "sensor", ["aqi_category", "aqi"]) : null,
+          this._sensorShown("pm25") ? this._sensorDetailItem("PM2.5", ["pm25", "pm2_5", "p25r", "pm2.5"], "sensor", ["pm25", "p25r"]) : null,
+          this._sensorShown("pm10") ? this._sensorDetailItem("PM10", ["pm10", "p10r"], "sensor", ["pm10", "p10r"]) : null,
+          this._sensorShown("voc") ? this._sensorDetailItem("VOC", ["voc", "vact", "va10"], "sensor", ["voc"]) : null,
+          this._sensorShown("no2") ? this._sensorDetailItem("NO2", ["no2", "nox", "noxl"], "sensor", ["no2"]) : null,
+          this._sensorShown("filter") ? this._filterDetailItem() : null,
         ],
       },
     ];
@@ -1201,6 +1296,14 @@ class HaDysonCard extends HTMLElement {
       return this._qualityTone(this._qualityLabel(value));
     }
 
+    if (normalized === String(this._t("filter")).trim().toUpperCase()) {
+      // Green above 20% remaining life, amber up to 20%, red when used up
+      if (numeric === null) return "neutral";
+      if (numeric <= 0) return "poor";
+      if (numeric <= 20) return "fair";
+      return "good";
+    }
+
     if (numeric === null) return "neutral";
 
     if (normalized === "PM2.5") {
@@ -1224,32 +1327,43 @@ class HaDysonCard extends HTMLElement {
     return "neutral";
   }
 
-  _isAirQualityHistoryLabel(label) {
-    const normalized = String(label || "").trim().toUpperCase();
-    return normalized === "PM2.5" || normalized === "PM10";
-  }
-
-  _openEntityHistory(entityId) {
-    if (!entityId) return;
-    this.dispatchEvent(new CustomEvent("hass-more-info", {
-      bubbles: true,
-      composed: true,
-      detail: { entityId },
-    }));
+  // Home Assistant's History view for one entity, starting `hours` ago.
+  _historyPath(entityId, hours = 24) {
+    if (!entityId) return "/history";
+    const start = new Date();
+    start.setHours(start.getHours() - hours);
+    const params = new URLSearchParams({
+      entity_id: entityId,
+      back: "1",
+      start_date: start.toISOString(),
+    });
+    return `/history?${params.toString()}`;
   }
 
   _renderInlineSensorDetails(items) {
     if (!Array.isArray(items) || !items.length) return "";
     return items.map((item) => {
-      const tone = this._sensorDetailTone(item.label, item.value);
-      const historyEnabled = this._isAirQualityHistoryLabel(item.label);
+      const tone = this._sensorDetailTone(item.label, item.raw);
+      const historyLabel = this._t("open_history_for", { label: item.label });
       return `
-        <span class="sensor-detail-chip ${tone} ${historyEnabled ? "sensor-detail-history" : ""}" ${historyEnabled ? `data-air-quality-history="${this._escapeHtml(item.entityId)}"` : ""} title="${this._escapeHtml(item.entityId)}" ${historyEnabled ? `aria-label="${this._escapeHtml(this._t("open_history_for", { label: item.label }))}"` : ""}>
+        <a class="sensor-detail-chip history-link ${tone}" href="${this._escapeHtml(this._historyPath(item.entityId))}" aria-label="${this._escapeHtml(historyLabel)}" title="${this._escapeHtml(historyLabel)}">
           <strong>${this._escapeHtml(item.label)}</strong>
           <span>${this._escapeHtml(item.value)}</span>
-        </span>
+        </a>
       `;
     }).join("");
+  }
+
+  _renderSensorHistoryBadge(className, label, entityId, content, valueText = "") {
+    // Hover hint names the value, e.g. "Filter-Lebensdauer: 99 %", so an icon-only badge is understandable
+    const valueLabel = valueText ? `${label}: ${valueText}` : "";
+    if (!entityId) {
+      return valueLabel ? `<span class="${className}" title="${this._escapeHtml(valueLabel)}">${content}</span>` : `<span class="${className}">${content}</span>`;
+    }
+    const historyLabel = this._t("open_history_for", { label });
+    const ariaLabel = valueLabel ? `${valueLabel}. ${historyLabel}` : historyLabel;
+    const title = valueLabel ? `${valueLabel}\n${historyLabel}` : historyLabel;
+    return `<a class="${className} history-link" href="${this._escapeHtml(this._historyPath(entityId))}" aria-label="${this._escapeHtml(ariaLabel)}" title="${this._escapeHtml(title)}">${content}</a>`;
   }
 
   _renderSensorDetails(forceOpen = false) {
@@ -1265,13 +1379,13 @@ class HaDysonCard extends HTMLElement {
             </div>
             <div class="sensor-details-grid ${group.id === "air_quality" ? "compact" : ""}">
               ${group.items.map((item) => {
-                const tone = this._sensorDetailTone(item.label, item.value);
-                const historyEnabled = this._isAirQualityHistoryLabel(item.label);
+                const tone = this._sensorDetailTone(item.label, item.raw);
+                const historyLabel = this._t("open_history_for", { label: item.label });
                 return `
-                <div class="sensor-detail-item ${group.id === "air_quality" ? "compact" : ""} ${tone} ${historyEnabled ? "sensor-detail-history" : ""}" ${historyEnabled ? `data-air-quality-history="${this._escapeHtml(item.entityId)}"` : ""} title="${this._escapeHtml(item.entityId)}" ${historyEnabled ? `aria-label="${this._escapeHtml(this._t("open_history_for", { label: item.label }))}"` : ""}>
+                <a class="sensor-detail-item history-link ${group.id === "air_quality" ? "compact" : ""} ${tone}" href="${this._escapeHtml(this._historyPath(item.entityId))}" aria-label="${this._escapeHtml(historyLabel)}" title="${this._escapeHtml(historyLabel)}">
                   <span>${this._escapeHtml(item.label)}</span>
                   <strong>${this._escapeHtml(item.value)}</strong>
-                </div>
+                </a>
               `;
               }).join("")}
             </div>
@@ -1308,6 +1422,28 @@ class HaDysonCard extends HTMLElement {
       .filter((value) => Number.isFinite(value));
     if (!values.length) return null;
     return Math.min(...values);
+  }
+
+  // `sensors` config: null = show everything the device provides
+  _sensorShown(key) {
+    const selected = this._config?.sensors;
+    return !Array.isArray(selected) || selected.includes(key);
+  }
+
+  // Filter life as a detail chip: lowest remaining life of the HEPA/carbon filters
+  _filterDetailItem() {
+    const percent = this._filterPercent();
+    const entityId = this._filterHistoryEntity();
+    if (percent === null || !entityId) return null;
+    return { label: this._t("filter"), value: `${percent} %`, raw: String(percent), entityId, kind: "filter" };
+  }
+
+  // The filter badge shows the lowest remaining life, so its history follows that filter.
+  _filterHistoryEntity() {
+    return this._filterEntities()
+      .map((entityId) => ({ entityId, value: this._displayNumber(entityId) }))
+      .filter((item) => Number.isFinite(item.value))
+      .sort((left, right) => left.value - right.value)[0]?.entityId || "";
   }
 
   _notify(message) {
@@ -1598,7 +1734,9 @@ class HaDysonCard extends HTMLElement {
         key: this._presetUserDataKey(),
         default_value: null,
       });
-      return this._parseDirectionPresetPayload(data);
+      // Home Assistant wraps the stored value: { value: <payload> }
+      const payload = data && Object.prototype.hasOwnProperty.call(data, "value") ? data.value : data;
+      return this._parseDirectionPresetPayload(payload);
     } catch (_error) {
       return { presets: [], updatedAt: 0 };
     }
@@ -1958,6 +2096,8 @@ class HaDysonCard extends HTMLElement {
       rendered_width: width,
       pending_active: this._pendingActive(),
       pending_label: this._pendingLabel || "",
+      direction_in_flight: this._directionInFlight,
+      queued_direction: this._queuedDirection ? this._queuedDirection.center : null,
       busy: this._busy,
       dragging: this._draggingDial,
     };
@@ -2166,18 +2306,116 @@ class HaDysonCard extends HTMLElement {
     }
   }
 
-  async _commitDirection(direction, width) {
+  _directionDelay(milliseconds) {
+    return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+  }
+
+  async _waitForDirectionState(entityId, lower, upper, oscillating) {
+    const deadline = Date.now() + 8000;
+    do {
+      const fan = this._stateObj(entityId);
+      if (!fan || fan.state !== "on") throw new Error("Dyson is no longer available or powered on");
+      const bounds = entityId === this._config.entity
+        ? this._currentBounds(fan.attributes || {})
+        : this._extractBounds(fan.attributes || {});
+      const reportedOscillation = this._oscillationEnabled(fan.attributes || {});
+      const lowerShift = bounds ? bounds.lower - lower : null;
+      const upperShift = bounds ? bounds.upper - upper : null;
+      // A sweep may be reported shifted by one degree (device rounding) as long as its width is exact.
+      const endpointsMatch = bounds && lowerShift === upperShift
+        && (lowerShift === 0 || (upper > lower && Math.abs(lowerShift) <= 1));
+      if (endpointsMatch && (oscillating === null || reportedOscillation === oscillating)) return;
+      await this._directionDelay(100);
+    } while (Date.now() < deadline);
+    throw new Error("Dyson did not confirm the saved direction");
+  }
+
+  async _recallSavedDirection(bounds, oscillating, attributes) {
+    if (typeof oscillating !== "boolean") throw new Error("Dyson oscillation state is unknown");
+    const entityId = this._config.entity;
+    const deviceId = this._deviceId();
+    const service = this._hass.callService.bind(this._hass);
+    const angles = (lower, upper) => service("hass_dyson", "set_oscillation_angles", {
+      device_id: deviceId,
+      lower_angle: lower,
+      upper_angle: upper,
+    });
+    if (oscillating) {
+      await angles(bounds.lower, bounds.upper);
+      await this._waitForDirectionState(entityId, bounds.lower, bounds.upper, true);
+      return;
+    }
+    try {
+      // A zero-width command lets a stationary fan travel to the saved angle before stopping.
+      await angles(bounds.center, bounds.center);
+      // Some firmware finishes a zero-width move before the next HA update reports oscillation.
+      await this._waitForDirectionState(entityId, bounds.center, bounds.center, null);
+      const travel = Math.abs(bounds.center - this._sourceDirection(attributes));
+      await this._directionDelay(Math.max(1500, Math.min(7000, travel / 30 * 1000 + 800)));
+      if (bounds.width) {
+        await angles(bounds.lower, bounds.upper);
+        await this._waitForDirectionState(entityId, bounds.lower, bounds.upper, true);
+      }
+    } finally {
+      await service("fan", "oscillate", { entity_id: entityId, oscillating: false });
+    }
+    await this._waitForDirectionState(entityId, bounds.lower, bounds.upper, false);
+  }
+
+  async _runDirectionOperation(operation, direction, width) {
+    const request = { operation, ...this._boundsFromCenterWidth(direction, width) };
+    // Brief feedback acknowledges the tap; device confirmation continues in the background.
+    this._directionFeedback = true;
+    window.clearTimeout(this._directionFeedbackTimer);
+    this._directionFeedbackTimer = window.setTimeout(() => {
+      this._directionFeedback = false;
+      this._render();
+    }, 650);
+    if (this._directionInFlight) {
+      // Only the latest of several quick changes is applied after the current one.
+      this._queuedDirection = request;
+      this._render();
+      return;
+    }
+    this._directionInFlight = true;
+    this._render();
+    try {
+      await operation();
+    } finally {
+      this._directionInFlight = false;
+      const next = this._queuedDirection;
+      this._queuedDirection = null;
+      if (next) {
+        await this._runDirectionOperation(next.operation, next.center, next.width);
+      }
+      this._render();
+    }
+  }
+
+  async _commitDirection(direction, width, options = {}) {
+    return this._runDirectionOperation(
+      () => this._applyDirection(direction, width, options),
+      direction,
+      width,
+    );
+  }
+
+  async _applyDirection(direction, width, { preserveOscillation = false } = {}) {
     const deviceId = this._deviceId();
     if (!this._hass || !deviceId || this._busy) return;
+    const fanState = this._stateObj(this._config.entity);
+    const attributes = fanState?.attributes || {};
+    const fanOn = fanState?.state === "on";
+    // A saved direction never powers on a fan that is off.
+    if (preserveOscillation && !fanOn) return;
+    const previousOscillation = preserveOscillation ? this._oscillationEnabled(attributes) : null;
     const bounds = this._boundsFromCenterWidth(direction, width);
     const { lower, upper, center, width: normalizedWidth } = bounds;
     const directMode = normalizedWidth === 0;
-    const fanOn = this._stateObj(this._config.entity)?.state === "on";
-    const currentDirection = this._currentDirection(this._stateObj(this._config.entity)?.attributes || {});
-    const currentWidth = this._currentWidth(this._stateObj(this._config.entity)?.attributes || {});
+    const currentDirection = this._currentDirection(attributes);
+    const currentWidth = this._currentWidth(attributes);
     if (!this._pendingActive() && this._directionWidthMatches(center, normalizedWidth, currentDirection, currentWidth)) return;
 
-    this._busy = true;
     if (fanOn) {
       this._setPendingDirection(center, normalizedWidth, directMode ? this._t("point_fan") : this._t("apply_angle"));
     } else {
@@ -2186,7 +2424,9 @@ class HaDysonCard extends HTMLElement {
     this._render();
 
     try {
-      if (directMode) {
+      if (preserveOscillation) {
+        await this._recallSavedDirection(bounds, previousOscillation, attributes);
+      } else if (directMode) {
         if (fanOn) {
           await this._hass.callService("fan", "oscillate", {
             entity_id: this._config.entity,
@@ -2228,7 +2468,6 @@ class HaDysonCard extends HTMLElement {
       this._clearOptimisticDirection(false);
       throw error;
     } finally {
-      this._busy = false;
       this._draftDirection = null;
       this._draftWidth = null;
       this._render();
@@ -2274,8 +2513,10 @@ class HaDysonCard extends HTMLElement {
       this._updateDialPreview(draftDirection, currentWidth);
     };
 
+    // Stop pointer events here so a drag does not scroll or close a surrounding popup.
     handleTarget.addEventListener("pointerdown", (event) => {
       event.preventDefault();
+      event.stopPropagation();
       this._draggingDial = true;
       handleTarget.setPointerCapture?.(event.pointerId);
       updateDraft(event);
@@ -2284,24 +2525,42 @@ class HaDysonCard extends HTMLElement {
     handleTarget.addEventListener("pointermove", (event) => {
       if (!this._draggingDial) return;
       event.preventDefault();
+      event.stopPropagation();
       updateDraft(event);
     });
 
     const finish = async (event) => {
       if (!this._draggingDial) return;
       event.preventDefault();
-      this._draggingDial = false;
-      handleTarget.releasePointerCapture?.(event.pointerId);
+      event.stopPropagation();
       updateDraft(event);
+      this._draggingDial = false;
+      if (handleTarget.hasPointerCapture?.(event.pointerId)) {
+        handleTarget.releasePointerCapture(event.pointerId);
+      }
       await this._commitDirection(draftDirection, currentWidth);
+      // Replays a render suppressed during the drag and hides the live readout,
+      // also when the drag ended on the current direction and nothing was sent.
+      this._render();
     };
 
-    handleTarget.addEventListener("pointerup", finish);
-    handleTarget.addEventListener("pointercancel", () => {
+    const abort = () => {
       this._draggingDial = false;
       this._draftDirection = null;
       this._draftWidth = null;
       this._render();
+    };
+
+    handleTarget.addEventListener("pointerup", finish);
+    handleTarget.addEventListener("pointercancel", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      abort();
+    });
+    handleTarget.addEventListener("lostpointercapture", (event) => {
+      if (!this._draggingDial) return;
+      event.stopPropagation();
+      abort();
     });
   }
 
@@ -2539,7 +2798,20 @@ class HaDysonCard extends HTMLElement {
           this._render();
           return;
         }
-        await this._commitDirection(preset.direction, this._currentWidth(attributes));
+        // Read the fan settings at tap time, not the attributes captured at render.
+        const liveAttributes = this._stateObj(this._config.entity)?.attributes || {};
+        const localSweepPending = (this._pendingActive() && Number.isFinite(this._pendingWidth))
+          || (this._optimisticDirectionActive() && Number.isFinite(this._optimisticWidth));
+        // The endpoints can still describe a point move while a nonzero sweep is selected,
+        // so the selected sweep wins unless a sweep change from this card is still settling.
+        const configuredWidth = localSweepPending
+          ? this._currentWidth(liveAttributes)
+          : this._selectSweepWidth() ?? this._widthFromBounds(this._currentBounds(liveAttributes));
+        await this._commitDirection(
+          preset.direction,
+          configuredWidth ?? this._currentWidth(liveAttributes),
+          { preserveOscillation: true },
+        );
       });
     });
 
@@ -2576,25 +2848,24 @@ class HaDysonCard extends HTMLElement {
         this._render();
       }
     });
-
-    this.shadowRoot?.querySelectorAll("[data-air-quality-history]")?.forEach((node) => {
-      node.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const entityId = node.getAttribute("data-air-quality-history") || "";
-        if (!entityId) return;
-        this._openEntityHistory(entityId);
-      });
-    });
   }
 
   async _setSweepWidth(width, attributes) {
+    return this._runDirectionOperation(
+      () => this._applySweepWidth(width, this._stateObj(this._config.entity)?.attributes || {}),
+      this._currentDirection(attributes),
+      width,
+    );
+  }
+
+  async _applySweepWidth(width, attributes) {
     if (!this._hass || this._busy) return;
     const normalizedWidth = this._normalizeAngle(width);
     const direction = this._currentDirection(attributes);
     if (!this._pendingActive() && this._normalizeAngle(this._currentWidth(attributes)) === normalizedWidth) return;
 
     if (normalizedWidth === 0) {
-      await this._commitDirection(direction, 0);
+      await this._applyDirection(direction, 0);
       return;
     }
 
@@ -2603,7 +2874,6 @@ class HaDysonCard extends HTMLElement {
     const options = this._stateObj(selectEntity)?.attributes?.options || [];
     if (selectEntity && options.includes(option)) {
       const fanOn = this._stateObj(this._config.entity)?.state === "on";
-      this._busy = true;
       if (fanOn) {
         this._setPendingDirection(direction, normalizedWidth, `${this._t("apply_sweep")} ${option} ${this._t("sweep")}`);
       } else {
@@ -2627,17 +2897,33 @@ class HaDysonCard extends HTMLElement {
         this._clearOptimisticDirection(false);
         throw error;
       } finally {
-        this._busy = false;
         this._render();
       }
       return;
     }
 
-    await this._commitDirection(direction, normalizedWidth);
+    await this._applyDirection(direction, normalizedWidth);
   }
 
   _render() {
     if (!this.shadowRoot) return;
+    // Home Assistant state updates must not replace the DOM under an active drag;
+    // the suppressed render is replayed once the pointer is released.
+    if (this._draggingDial) {
+      this._renderPendingAfterDrag = true;
+      return;
+    }
+    this._renderPendingAfterDrag = false;
+
+    // Keep the card's height while the new ha-card renders its slot.
+    // Otherwise WebKit (iOS) clamps the dashboard scroll position during the swap.
+    const lockedHeight = this.offsetHeight;
+    if (lockedHeight) {
+      this.style.minHeight = `${lockedHeight}px`;
+      requestAnimationFrame(() => {
+        this.style.minHeight = "";
+      });
+    }
 
     const existingDebugPanel = this.shadowRoot.querySelector(".debug-panel");
     if (existingDebugPanel) {
@@ -2665,6 +2951,7 @@ class HaDysonCard extends HTMLElement {
 
     const title = String(this._config.title || "").trim();
     const attributes = fan.attributes || {};
+    const fanAvailable = !["unknown", "unavailable"].includes(String(fan.state || "").toLowerCase());
     const powerState = fan.state === "on" ? "On" : "Off";
     const mode = attributes.preset_mode || attributes.mode || "Unknown";
     const climateAttributes = this._climateAttributes();
@@ -2677,10 +2964,10 @@ class HaDysonCard extends HTMLElement {
     const tempUnit = climateAttributes.temperature_unit || this._unit(this._temperatureEntity(), "\u00b0");
     const temp = this._stateValue(this._temperatureEntity(), "");
     const humidity = this._stateValue(this._humidityEntity(), "");
-    const aqi = this._sensorDetailItem("AQI", ["aqi", "air_quality", "air quality"])?.value || "";
-    const aqiTone = aqi ? this._qualityTone(this._qualityLabel(aqi)) : "neutral";
+    const aqiItem = this._sensorDetailItem("AQI", ["aqi", "air_quality", "air quality"], "sensor", ["aqi_category", "aqi"]);
+    const aqi = aqiItem?.value || "";
+    const aqiTone = aqiItem ? this._qualityTone(this._qualityLabel(aqiItem.raw)) : "neutral";
     const speedPercent = this._currentSpeed(attributes);
-    const filterPercent = this._filterPercent();
     const timerLabel = this._timerLabel(attributes);
     const sleepTimerMaxMinutes = this._sleepTimerMaxMinutes();
     const activeTimer = Number(attributes.sleep_timer || 0);
@@ -2688,11 +2975,11 @@ class HaDysonCard extends HTMLElement {
     const timerRunning = activeTimerSeconds > 0;
     const timerCountdownLabel = this._sleepTimerDisplayValue(attributes);
     const autoActive = this._isAutoMode(mode, attributes);
-    const autoAvailable = this._supportsAutoMode(attributes);
+    const autoAvailable = fanAvailable && this._supportsAutoMode(attributes);
     const nightActive = this._nightModeOn(attributes);
     const airflowDirection = this._fanDirection(attributes);
-    const airflowDirectionAvailable = this._supportsFanDirection(attributes);
-    const speedAvailable = this._supportsFanSpeed(attributes);
+    const airflowDirectionAvailable = fanAvailable && this._supportsFanDirection(attributes);
+    const speedAvailable = fanAvailable && this._supportsFanSpeed(attributes);
     const airflowControlSide = String(this._config.airflow_control_side || "right").toLowerCase() === "left" ? "left" : "right";
     const speedOnLeft = airflowControlSide === "left";
     const direction = this._currentDirection(attributes);
@@ -2702,21 +2989,19 @@ class HaDysonCard extends HTMLElement {
     const visualCenter = this._visualAngleFromDevice(bounds.center);
     const handle = this._pointForAngle(160, 160, 128, visualCenter);
     const presetWidths = [0, 45, 90, 180, 350];
-    const controlReady = Boolean(this._deviceId());
-    const operationActive = this._busy || this._pendingActive();
-    const operationLabel = this._busy
-      ? this._pendingLabel || this._t("applying")
-      : this._pendingActive()
-        ? this._pendingLabel || this._t("waiting_for_device")
-        : "";
+    const controlReady = fanAvailable && Boolean(this._deviceId());
+    // Direction and sweep changes only flash the spinner briefly; their device
+    // confirmation runs in the background without blocking the card.
+    const operationActive = this._busy || this._directionFeedback;
+    const operationLabel = this._busy ? this._t("applying") : "";
     const hideUnsupported = Boolean(this._config.hide_unsupported);
     const hideEmptySensors = Boolean(this._config.hide_empty_sensors);
     const sensorDetailLayout = this._sensorDetailLayout();
-    const nightAvailable = Boolean(this._nightModeEntity());
-    const sleepTimerAvailable = Boolean(this._sleepTimerEntity()) || Number.isFinite(Number(attributes.sleep_timer));
-    const heatAvailable = this._climateEntity() && this._hasHeatMode(heatModes, "heat");
-    const fanOnlyAvailable = this._climateEntity() && this._hasHeatMode(heatModes, "fan_only");
-    const targetTempAvailable = this._climateEntity() && targetTemperature !== null;
+    const nightAvailable = fanAvailable && Boolean(this._nightModeEntity());
+    const sleepTimerAvailable = fanAvailable && (Boolean(this._sleepTimerEntity()) || Number.isFinite(Number(attributes.sleep_timer)));
+    const heatAvailable = fanAvailable && this._climateEntity() && this._hasHeatMode(heatModes, "heat");
+    const fanOnlyAvailable = fanAvailable && this._climateEntity() && this._hasHeatMode(heatModes, "fan_only");
+    const targetTempAvailable = fanAvailable && this._climateEntity() && targetTemperature !== null;
     const showSaveControl = !hideUnsupported || controlReady;
     const showAutoControl = !hideUnsupported || autoAvailable;
     const showNightControl = !hideUnsupported || nightAvailable;
@@ -2729,18 +3014,25 @@ class HaDysonCard extends HTMLElement {
     const hasTempValue = this._hasMeaningfulValue(temp);
     const hasHumidityValue = this._hasMeaningfulValue(humidity);
     const hasAqiValue = this._hasMeaningfulValue(aqi);
-    const showTempBadge = hideEmptyData ? hasTempValue : true;
-    const showHumidityBadge = hideEmptyData ? hasHumidityValue : true;
-    const showAqiBadge = hideEmptyData ? hasAqiValue : true;
-    const showFilterBadge = hideEmptyData ? filterPercent !== null : true;
+    const showTempBadge = this._sensorShown("temperature") && (hideEmptyData ? hasTempValue : true);
+    const showHumidityBadge = this._sensorShown("humidity") && (hideEmptyData ? hasHumidityValue : true);
     const sensorDetailItems = sensorDetailGroups
       .flatMap((group) => Array.isArray(group.items) ? group.items : [])
       .filter((item) => item && this._hasMeaningfulValue(item.value));
     const inlineSensorDetails = sensorDetailLayout === "inline" ? sensorDetailItems : [];
-    const primarySensorBadgeCount = (showTempBadge ? 1 : 0) + (showHumidityBadge ? 1 : 0) + (showAqiBadge ? 1 : 0) + (showFilterBadge ? 1 : 0);
+    const moreButtonThreshold = this._clamp(Math.round(Number(this._config.sensor_more_button_threshold || 4)), 1, 20);
+    // The AQI badge only shows when AQI is not already visible in the sensor details
+    // (inline chips or the open panel); otherwise it is a duplicate that widens the row.
+    const aqiInDetails = sensorDetailItems.some((item) => item.label === "AQI");
+    // Filter life is a chip in the sensor details, not a separate badge
+    const badgeCountWithoutAqi = (showTempBadge ? 1 : 0) + (showHumidityBadge ? 1 : 0);
+    const panelCollapsed = sensorDetailLayout === "panel" && sensorDetailGroups.length > 0
+      && badgeCountWithoutAqi + sensorDetailItems.length > moreButtonThreshold && !this._sensorDetailsOpen;
+    const aqiVisibleInDetails = aqiInDetails && (sensorDetailLayout === "inline" || !panelCollapsed);
+    const showAqiBadge = this._sensorShown("aqi") && !aqiVisibleInDetails && (hideEmptyData ? hasAqiValue : true);
+    const primarySensorBadgeCount = badgeCountWithoutAqi + (showAqiBadge ? 1 : 0);
     const sensorDetailItemCount = sensorDetailItems.length;
     const totalSensorItemCount = primarySensorBadgeCount + sensorDetailItemCount;
-    const moreButtonThreshold = this._clamp(Math.round(Number(this._config.sensor_more_button_threshold || 4)), 1, 20);
     const showSensorMoreButton = sensorDetailLayout === "panel" && sensorDetailGroups.length > 0 && totalSensorItemCount > moreButtonThreshold;
     const showSensorStrip = primarySensorBadgeCount > 0 || sensorDetailItems.length > 0 || sensorDetailGroups.length > 0;
     const showDirectionPresets = !hideUnsupported || controlReady;
@@ -2758,7 +3050,7 @@ class HaDysonCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host {
-          display: block;
+          display: flow-root;
         }
         *,
         *::before,
@@ -3133,8 +3425,8 @@ class HaDysonCard extends HTMLElement {
           position: absolute;
           left: ${((handle.x / 320) * 100).toFixed(4)}%;
           top: ${((handle.y / 320) * 100).toFixed(4)}%;
-          width: 52px;
-          height: 52px;
+          width: 72px;
+          height: 72px;
           transform: translate(-50%, -50%);
           border: 0;
           border-radius: 999px;
@@ -3368,12 +3660,13 @@ class HaDysonCard extends HTMLElement {
           line-height: 1;
           z-index: 1;
         }
-        .wheel-sensor-strip:not(.expanded) {
+        .wheel-sensor-strip:not(.expanded):not(.sensor-layout-inline) {
           flex-wrap: nowrap;
           overflow-x: auto;
+          justify-content: safe center;
           scrollbar-width: none;
         }
-        .wheel-sensor-strip:not(.expanded)::-webkit-scrollbar {
+        .wheel-sensor-strip:not(.expanded):not(.sensor-layout-inline)::-webkit-scrollbar {
           display: none;
         }
         .sensor-more-button {
@@ -3444,11 +3737,20 @@ class HaDysonCard extends HTMLElement {
           font-weight: 800;
           color: var(--primary-text-color);
         }
-        .sensor-detail-history {
+        .history-link {
           pointer-events: auto;
           cursor: pointer;
+          text-decoration: none;
+          -webkit-tap-highlight-color: transparent;
         }
-        .sensor-detail-history:hover {
+        .sensor-detail-item.history-link {
+          color: inherit;
+        }
+        .history-link:focus-visible {
+          outline: 2px solid var(--dyson-color-accent);
+          outline-offset: 2px;
+        }
+        .history-link:hover {
           border-color: color-mix(in srgb, var(--dyson-color-accent) 52%, transparent);
           box-shadow:
             var(--dyson-inner-highlight),
@@ -3528,9 +3830,9 @@ class HaDysonCard extends HTMLElement {
           gap: 6px;
         }
         .sensor-details-grid.compact {
-          display: flex;
-          flex-wrap: wrap;
-          justify-content: center;
+          /* Chips share the row evenly; only more values than fit at 60px each wrap */
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(60px, 1fr));
           align-items: center;
           gap: 6px;
         }
@@ -3547,7 +3849,8 @@ class HaDysonCard extends HTMLElement {
           border: 1px solid var(--dyson-soft-border);
         }
         .sensor-detail-item.compact {
-          width: 74px;
+          width: auto;
+          min-width: 0;
           min-height: 40px;
           border-radius: 999px;
           padding: 5px 7px;
@@ -3710,6 +4013,31 @@ class HaDysonCard extends HTMLElement {
           box-shadow: none;
           text-shadow: 0 0 10px color-mix(in srgb, var(--dyson-color-accent) 24%, transparent);
         }
+        .wheel-direction-value {
+          position: absolute;
+          left: 50%;
+          top: 50%;
+          transform: translate(-50%, -50%);
+          z-index: 2;
+          min-width: 54px;
+          height: 54px;
+          padding: 0 9px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border: 1px solid var(--dyson-border);
+          border: 1px solid color-mix(in srgb, var(--dyson-color-accent) 30%, var(--dyson-border));
+          border-radius: 999px;
+          background: var(--dyson-raised-bg);
+          background: color-mix(in srgb, var(--dyson-raised-bg) 76%, transparent);
+          color: var(--primary-text-color);
+          box-shadow: var(--dyson-shadow);
+          font-size: 1rem;
+          font-weight: 900;
+          letter-spacing: -0.02em;
+          font-variant-numeric: tabular-nums;
+          pointer-events: none;
+        }
         .operation-status {
           min-height: 8px;
           display: inline-flex;
@@ -3719,7 +4047,7 @@ class HaDysonCard extends HTMLElement {
           margin: -18px auto -1px;
           padding: 2px 10px;
           border-radius: 999px;
-          background: ${operationActive ? "color-mix(in srgb, var(--dyson-color-accent) 10%, transparent)" : "transparent"};
+          background: ${operationLabel ? "color-mix(in srgb, var(--dyson-color-accent) 10%, transparent)" : "transparent"};
           color: var(--secondary-text-color);
           font-size: 0.62rem;
           font-weight: 760;
@@ -4079,6 +4407,38 @@ class HaDysonCard extends HTMLElement {
           opacity: 0.68;
           pointer-events: none;
         }
+        .card.unavailable {
+          filter: grayscale(0.92);
+          opacity: 0.58;
+        }
+        .card.unavailable button,
+        .card.unavailable input,
+        .card.unavailable select {
+          pointer-events: none;
+        }
+        .unavailable-banner {
+          display: flex;
+          align-items: flex-start;
+          gap: 9px;
+          padding: 9px 11px;
+          border: 1px solid var(--dyson-soft-border);
+          border: 1px solid color-mix(in srgb, var(--secondary-text-color) 36%, transparent);
+          border-radius: 12px;
+          background: var(--dyson-raised-bg);
+          background: color-mix(in srgb, var(--secondary-text-color) 9%, var(--card-background-color, #fff));
+          color: var(--secondary-text-color);
+          font-size: 0.72rem;
+          line-height: 1.35;
+        }
+        .unavailable-banner ha-icon {
+          --mdc-icon-size: 20px;
+          flex: 0 0 auto;
+        }
+        .unavailable-banner strong {
+          display: block;
+          color: var(--primary-text-color);
+          font-size: 0.78rem;
+        }
         @media (max-width: 520px) {
           .direction-chip {
             padding-inline: 6px;
@@ -4121,12 +4481,21 @@ class HaDysonCard extends HTMLElement {
         }
       </style>
       <ha-card>
-        <div class="card ${this._busy ? "busy" : ""}">
+        <div class="card ${this._busy ? "busy" : ""} ${fanAvailable ? "" : "unavailable"}">
           ${title ? `
             <div class="header">
               <div class="title">${this._escapeHtml(title)}</div>
             </div>
           ` : ""}
+          ${fanAvailable ? "" : `
+            <div class="unavailable-banner" role="status">
+              <ha-icon icon="mdi:lan-disconnect"></ha-icon>
+              <div>
+                <strong>${this._t("device_unavailable")}</strong>
+                <span>${this._t("device_unavailable_help")}</span>
+              </div>
+            </div>
+          `}
 
           <div class="control-panel">
             ${showControlGrid ? `
@@ -4198,11 +4567,10 @@ class HaDysonCard extends HTMLElement {
 
           <div class="control-shell">
             ${showSensorStrip ? `
-              <div class="wheel-sensor-strip ${this._sensorDetailsOpen ? "expanded" : ""}">
-                ${showTempBadge ? `<span class="sensor-temp"><ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}</span>` : ""}
-                ${showHumidityBadge ? `<span class="sensor-humidity"><ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}</span>` : ""}
-                ${showAqiBadge ? `<span class="sensor-aqi ${aqiTone}"><ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}</span>` : ""}
-                ${showFilterBadge ? `<span class="sensor-filter"><ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}</span>` : ""}
+              <div class="wheel-sensor-strip sensor-layout-${sensorDetailLayout} ${this._sensorDetailsOpen || (sensorDetailLayout === "panel" && !showSensorMoreButton) ? "expanded" : ""}">
+                ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`, hasTempValue ? `${temp}${this._unit(this._temperatureEntity(), "\u00b0")}` : "") : ""}
+                ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`, hasHumidityValue ? `${humidity}${this._unit(this._humidityEntity(), "%")}` : "") : ""}
+                ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`, hasAqiValue ? aqi : "") : ""}
                 ${sensorDetailLayout === "inline" ? this._renderInlineSensorDetails(inlineSensorDetails) : ""}
                 ${showSensorMoreButton ? `
                   <button class="sensor-more-button ${this._sensorDetailsOpen ? "active" : ""}" data-sensor-more aria-label="${this._sensorDetailsOpen ? this._t("hide_sensor_details") : this._t("show_more_sensors")}">
@@ -4234,6 +4602,7 @@ class HaDysonCard extends HTMLElement {
                 <div class="wheel-center-info">
                   <div class="sweep-dial sweep-dial-active-${bounds.width}" aria-label="Sweep presets">
                     ${(hideUnsupported && !controlReady) ? "" : presetWidths.map((preset) => this._renderSweepButton(preset, bounds.width, !controlReady)).join("")}
+                    <span class="wheel-direction-value" aria-hidden="true" style="display:none;">${bounds.center}°</span>
                   </div>
                 </div>
               </div>
@@ -4243,14 +4612,14 @@ class HaDysonCard extends HTMLElement {
                   <input class="speed-slider" type="range" min="0" max="100" step="10" value="${speedPercent}" aria-label="${this._t("set_airflow_speed")}" ${speedAvailable ? "" : "disabled"} />
                 </div>
                 <span class="speed-value" aria-hidden="true">${speedPercent}%</span>
-                <button class="speed-power-button power-button ${powerState === "On" ? "active" : ""}" aria-label="${powerState === "On" ? this._t("turn_dyson_off") : this._t("turn_dyson_on")}">
+                <button class="speed-power-button power-button ${powerState === "On" ? "active" : ""}" aria-label="${powerState === "On" ? this._t("turn_dyson_off") : this._t("turn_dyson_on")}" ${fanAvailable ? "" : "disabled"}>
                   <ha-icon icon="mdi:power"></ha-icon>
                 </button>
               </div>
             </div>
 
             <div class="operation-status" aria-live="polite">
-              ${operationActive ? this._escapeHtml(operationLabel) : ""}
+              ${this._escapeHtml(operationLabel)}
             </div>
 
             ${showModeRow ? `
@@ -4282,13 +4651,15 @@ class HaDysonCard extends HTMLElement {
 
           ${showDirectionPresets ? this._renderDirectionPresets(direction, width, controlReady) : ""}
 
-          ${controlReady ? "" : `<div class="helper">This card is still resolving the related Dyson device and companion entities from the selected fan entity.</div>`}
+          ${controlReady || !fanAvailable ? "" : `<div class="helper">This card is still resolving the related Dyson device and companion entities from the selected fan entity.</div>`}
           ${this._renderDebugPanel(entityId, attributes, bounds, direction, width, controlReady)}
         </div>
       </ha-card>
     `;
 
-    this._bindControls(attributes, powerState);
+    if (fanAvailable) {
+      this._bindControls(attributes, powerState);
+    }
     const debugPanel = this.shadowRoot.querySelector(".debug-panel");
     if (debugPanel) {
       debugPanel.addEventListener("toggle", () => {
