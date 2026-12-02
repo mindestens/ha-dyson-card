@@ -1094,6 +1094,8 @@ class HaDysonCard extends HTMLElement {
       debug_never: "nie",
       debug_issue_none: "keine",
       debug_no_presets_yet: "Noch keine Voreinstellungen gespeichert",
+      device_unavailable: "Dyson nicht verfügbar",
+      device_unavailable_help: "Die Verbindung zum Gerät ist unterbrochen. Die Steuerung ist deaktiviert, bis es wieder erreichbar ist.",
     };
 
     const en = {
@@ -1162,6 +1164,8 @@ class HaDysonCard extends HTMLElement {
       debug_never: "never",
       debug_issue_none: "none",
       debug_no_presets_yet: "No direction presets saved yet",
+      device_unavailable: "Dyson unavailable",
+      device_unavailable_help: "The device is disconnected. Controls will return when it is reachable again.",
     };
 
     const dict = this._localeCode().startsWith("de") ? de : en;
@@ -2865,6 +2869,7 @@ class HaDysonCard extends HTMLElement {
 
     const title = String(this._config.title || "").trim();
     const attributes = fan.attributes || {};
+    const fanAvailable = !["unknown", "unavailable"].includes(String(fan.state || "").toLowerCase());
     const powerState = fan.state === "on" ? "On" : "Off";
     const mode = attributes.preset_mode || attributes.mode || "Unknown";
     const climateAttributes = this._climateAttributes();
@@ -2889,11 +2894,11 @@ class HaDysonCard extends HTMLElement {
     const timerRunning = activeTimerSeconds > 0;
     const timerCountdownLabel = this._sleepTimerDisplayValue(attributes);
     const autoActive = this._isAutoMode(mode, attributes);
-    const autoAvailable = this._supportsAutoMode(attributes);
+    const autoAvailable = fanAvailable && this._supportsAutoMode(attributes);
     const nightActive = this._nightModeOn(attributes);
     const airflowDirection = this._fanDirection(attributes);
-    const airflowDirectionAvailable = this._supportsFanDirection(attributes);
-    const speedAvailable = this._supportsFanSpeed(attributes);
+    const airflowDirectionAvailable = fanAvailable && this._supportsFanDirection(attributes);
+    const speedAvailable = fanAvailable && this._supportsFanSpeed(attributes);
     const airflowControlSide = String(this._config.airflow_control_side || "right").toLowerCase() === "left" ? "left" : "right";
     const speedOnLeft = airflowControlSide === "left";
     const direction = this._currentDirection(attributes);
@@ -2903,7 +2908,7 @@ class HaDysonCard extends HTMLElement {
     const visualCenter = this._visualAngleFromDevice(bounds.center);
     const handle = this._pointForAngle(160, 160, 128, visualCenter);
     const presetWidths = [0, 45, 90, 180, 350];
-    const controlReady = Boolean(this._deviceId());
+    const controlReady = fanAvailable && Boolean(this._deviceId());
     // Direction and sweep changes only flash the spinner briefly; their device
     // confirmation runs in the background without blocking the card.
     const operationActive = this._busy || this._directionFeedback;
@@ -2911,11 +2916,11 @@ class HaDysonCard extends HTMLElement {
     const hideUnsupported = Boolean(this._config.hide_unsupported);
     const hideEmptySensors = Boolean(this._config.hide_empty_sensors);
     const sensorDetailLayout = this._sensorDetailLayout();
-    const nightAvailable = Boolean(this._nightModeEntity());
-    const sleepTimerAvailable = Boolean(this._sleepTimerEntity()) || Number.isFinite(Number(attributes.sleep_timer));
-    const heatAvailable = this._climateEntity() && this._hasHeatMode(heatModes, "heat");
-    const fanOnlyAvailable = this._climateEntity() && this._hasHeatMode(heatModes, "fan_only");
-    const targetTempAvailable = this._climateEntity() && targetTemperature !== null;
+    const nightAvailable = fanAvailable && Boolean(this._nightModeEntity());
+    const sleepTimerAvailable = fanAvailable && (Boolean(this._sleepTimerEntity()) || Number.isFinite(Number(attributes.sleep_timer)));
+    const heatAvailable = fanAvailable && this._climateEntity() && this._hasHeatMode(heatModes, "heat");
+    const fanOnlyAvailable = fanAvailable && this._climateEntity() && this._hasHeatMode(heatModes, "fan_only");
+    const targetTempAvailable = fanAvailable && this._climateEntity() && targetTemperature !== null;
     const showSaveControl = !hideUnsupported || controlReady;
     const showAutoControl = !hideUnsupported || autoAvailable;
     const showNightControl = !hideUnsupported || nightAvailable;
@@ -4303,6 +4308,38 @@ class HaDysonCard extends HTMLElement {
           opacity: 0.68;
           pointer-events: none;
         }
+        .card.unavailable {
+          filter: grayscale(0.92);
+          opacity: 0.58;
+        }
+        .card.unavailable button,
+        .card.unavailable input,
+        .card.unavailable select {
+          pointer-events: none;
+        }
+        .unavailable-banner {
+          display: flex;
+          align-items: flex-start;
+          gap: 9px;
+          padding: 9px 11px;
+          border: 1px solid var(--dyson-soft-border);
+          border: 1px solid color-mix(in srgb, var(--secondary-text-color) 36%, transparent);
+          border-radius: 12px;
+          background: var(--dyson-raised-bg);
+          background: color-mix(in srgb, var(--secondary-text-color) 9%, var(--card-background-color, #fff));
+          color: var(--secondary-text-color);
+          font-size: 0.72rem;
+          line-height: 1.35;
+        }
+        .unavailable-banner ha-icon {
+          --mdc-icon-size: 20px;
+          flex: 0 0 auto;
+        }
+        .unavailable-banner strong {
+          display: block;
+          color: var(--primary-text-color);
+          font-size: 0.78rem;
+        }
         @media (max-width: 520px) {
           .direction-chip {
             padding-inline: 6px;
@@ -4345,12 +4382,21 @@ class HaDysonCard extends HTMLElement {
         }
       </style>
       <ha-card>
-        <div class="card ${this._busy ? "busy" : ""}">
+        <div class="card ${this._busy ? "busy" : ""} ${fanAvailable ? "" : "unavailable"}">
           ${title ? `
             <div class="header">
               <div class="title">${this._escapeHtml(title)}</div>
             </div>
           ` : ""}
+          ${fanAvailable ? "" : `
+            <div class="unavailable-banner" role="status">
+              <ha-icon icon="mdi:lan-disconnect"></ha-icon>
+              <div>
+                <strong>${this._t("device_unavailable")}</strong>
+                <span>${this._t("device_unavailable_help")}</span>
+              </div>
+            </div>
+          `}
 
           <div class="control-panel">
             ${showControlGrid ? `
@@ -4468,7 +4514,7 @@ class HaDysonCard extends HTMLElement {
                   <input class="speed-slider" type="range" min="0" max="100" step="10" value="${speedPercent}" aria-label="${this._t("set_airflow_speed")}" ${speedAvailable ? "" : "disabled"} />
                 </div>
                 <span class="speed-value" aria-hidden="true">${speedPercent}%</span>
-                <button class="speed-power-button power-button ${powerState === "On" ? "active" : ""}" aria-label="${powerState === "On" ? this._t("turn_dyson_off") : this._t("turn_dyson_on")}">
+                <button class="speed-power-button power-button ${powerState === "On" ? "active" : ""}" aria-label="${powerState === "On" ? this._t("turn_dyson_off") : this._t("turn_dyson_on")}" ${fanAvailable ? "" : "disabled"}>
                   <ha-icon icon="mdi:power"></ha-icon>
                 </button>
               </div>
@@ -4507,13 +4553,15 @@ class HaDysonCard extends HTMLElement {
 
           ${showDirectionPresets ? this._renderDirectionPresets(direction, width, controlReady) : ""}
 
-          ${controlReady ? "" : `<div class="helper">This card is still resolving the related Dyson device and companion entities from the selected fan entity.</div>`}
+          ${controlReady || !fanAvailable ? "" : `<div class="helper">This card is still resolving the related Dyson device and companion entities from the selected fan entity.</div>`}
           ${this._renderDebugPanel(entityId, attributes, bounds, direction, width, controlReady)}
         </div>
       </ha-card>
     `;
 
-    this._bindControls(attributes, powerState);
+    if (fanAvailable) {
+      this._bindControls(attributes, powerState);
+    }
     const debugPanel = this.shadowRoot.querySelector(".debug-panel");
     if (debugPanel) {
       debugPanel.addEventListener("toggle", () => {
