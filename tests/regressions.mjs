@@ -220,7 +220,8 @@ function renderCard(card) {
   assert.match(html, /<a class="sensor-temp history-link" href="\/history\?entity_id=sensor\.wohnzimmer_temperatur&amp;/);
   assert.match(html, /<a class="sensor-humidity history-link" href="\/history\?entity_id=sensor\.wohnzimmer_luftfeuchtigkeit&amp;/);
   assert.doesNotMatch(html, /class="sensor-aqi/, "no duplicate AQI badge while the open panel already shows AQI");
-  assert.match(html, /<a class="sensor-filter  history-link" href="\/history\?entity_id=sensor\.wohnzimmer_hepa_filter_lebensdauer&amp;/);
+  assert.match(html, /<a class="sensor-detail-item history-link compact good" href="\/history\?entity_id=sensor\.wohnzimmer_hepa_filter_lebensdauer&amp;[^>]*>\s*<span>Filter<\/span>\s*<strong>35 %<\/strong>/, "filter life is a chip in the panel and opens the history of the lowest filter");
+  assert.doesNotMatch(html, /class="sensor-filter/, "no separate filter icon badge");
   assert.match(html, /<a class="sensor-detail-item history-link compact good" href="\/history\?entity_id=sensor\.wohnzimmer_feinstaub_2_5&amp;/, "panel details open history");
   assert.match(html, /class="wheel-sensor-strip sensor-layout-panel /);
   // An always-open panel takes its own full-width row instead of overflowing next to the badges
@@ -242,10 +243,14 @@ function renderCard(card) {
   const collapsedHtml = renderCard(collapsedCard);
   assert.match(collapsedHtml, /<a class="sensor-aqi good history-link" href="\/history\?entity_id=sensor\.wohnzimmer_luftqualitaet&amp;/, "the AQI badge shows and opens history while the details are collapsed");
 
-  assert.match(renderCard(sensorCard({ hepa: "20" })), /<a class="sensor-filter low history-link"[^>]*><ha-icon icon="mdi:air-filter"><\/ha-icon>20%<\/a>/, "amber at 20% or less, percentage visible");
-  assert.match(renderCard(sensorCard({ hepa: "0" })), /<a class="sensor-filter due history-link"[^>]*><ha-icon icon="mdi:air-filter"><\/ha-icon>0%<\/a>/, "red at 0%");
-  assert.match(source, /\.sensor-filter\.low ha-icon \{\s*color: var\(--dyson-color-warning\);/);
-  assert.match(source, /\.sensor-filter\.due ha-icon \{\s*color: var\(--dyson-color-error\);/);
+  const filterChip = (hepa) => {
+    const card = sensorCard({ hepa });
+    card._sensorDetailsOpen = true;
+    return renderCard(card).match(/<a class="sensor-detail-item history-link compact (\w+)" href="\/history\?entity_id=sensor\.wohnzimmer_hepa_filter_lebensdauer/)?.[1];
+  };
+  assert.equal(filterChip("21"), "good", "green above 20% filter life");
+  assert.equal(filterChip("20"), "fair", "amber at 20% or less");
+  assert.equal(filterChip("0"), "poor", "red at 0%");
 
   const inline = renderCard(sensorCard({ layout: "inline" }));
   assert.match(inline, /class="wheel-sensor-strip sensor-layout-inline /);
@@ -612,20 +617,28 @@ function storageCard(entity, userValue) {
 }
 
 {
-  // Filter badge: hover hint names the value, and the badge can be switched off in the card settings
-  const shownCard = sensorCard();
-  shownCard._config.language = "de";
-  const shownHtml = renderCard(shownCard);
-  assert.match(shownHtml, /class="sensor-filter[^"]*history-link"[^>]*title="Filter-Lebensdauer: \d+ %\nVerlauf öffnen: Filter-Lebensdauer"/, "the filter badge explains its value on hover");
-
-  const hiddenCard = sensorCard();
-  hiddenCard.setConfig({ ...hiddenCard._config, show_filter_badge: false });
-  assert.equal(hiddenCard._config.show_filter_badge, false);
-  assert.doesNotMatch(renderCard(hiddenCard), /class="sensor-filter/, "show_filter_badge: false hides the filter badge");
-
+  // `sensors` chooses which values are shown; no selection shows everything the device provides
   const defaultCard = new Card();
   defaultCard.setConfig({ entity: "fan.default" });
-  assert.equal(defaultCard._config.show_filter_badge, true, "the filter badge is shown by default");
+  assert.equal(defaultCard._config.sensors, null, "no selection = all values");
+
+  const parsed = new Card();
+  parsed.setConfig({ entity: "fan.x", sensors: "pm25, filter,unknown" });
+  assert.deepEqual(Array.from(parsed._config.sensors), ["pm25", "filter"], "comma lists are accepted and unknown keys dropped");
+
+  const selected = sensorCard();
+  selected._config.sensors = ["pm25", "filter"];
+  selected._sensorDetailsOpen = true;
+  const selectedHtml = renderCard(selected);
+  assert.match(selectedHtml, /<span>PM2\.5<\/span>/);
+  assert.match(selectedHtml, /<span>Filter<\/span>/);
+  assert.doesNotMatch(selectedHtml, /<span>AQI<\/span>|class="sensor-aqi/, "AQI is hidden when not selected");
+  assert.doesNotMatch(selectedHtml, /class="sensor-temp|class="sensor-humidity/, "temperature and humidity badges are hidden when not selected");
+
+  const noFilter = sensorCard();
+  noFilter._config.sensors = ["aqi", "pm25", "pm10", "temperature", "humidity"];
+  noFilter._sensorDetailsOpen = true;
+  assert.doesNotMatch(renderCard(noFilter), /<span>Filter<\/span>/, "the filter chip can be switched off");
 }
 
 console.log("regressions passed");

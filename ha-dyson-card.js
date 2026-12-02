@@ -97,19 +97,20 @@ class HaDysonCard extends HTMLElement {
           },
         },
         {
-          name: "show_filter_badge",
+          name: "sensors",
           selector: {
             select: {
-              mode: "dropdown",
+              multiple: true,
+              mode: "list",
               options: [
-                {
-                  value: "true",
-                  label: t("An", "On"),
-                },
-                {
-                  value: "false",
-                  label: t("Aus", "Off"),
-                },
+                { value: "aqi", label: "AQI" },
+                { value: "pm25", label: "PM2.5" },
+                { value: "pm10", label: "PM10" },
+                { value: "voc", label: "VOC" },
+                { value: "no2", label: "NO2" },
+                { value: "filter", label: t("Filter", "Filter") },
+                { value: "temperature", label: t("Temperatur", "Temperature") },
+                { value: "humidity", label: t("Luftfeuchtigkeit", "Humidity") },
               ],
             },
           },
@@ -151,8 +152,8 @@ class HaDysonCard extends HTMLElement {
             return t("Nicht unterstützte Steuerelemente ausblenden", "Hide unsupported controls");
           case "hide_empty_sensors":
             return t("Leere Sensor-Abzeichen ausblenden", "Hide empty sensor badges");
-          case "show_filter_badge":
-            return t("Filterstand anzeigen", "Show filter life");
+          case "sensors":
+            return t("Angezeigte Werte", "Shown values");
           case "sensor_more_button_threshold":
             return t("Schwellwert für Mehr-Button", "Sensor more button threshold");
           case "sensor_detail_layout":
@@ -178,10 +179,10 @@ class HaDysonCard extends HTMLElement {
               "Wenn aktiv, werden Sensor-Abzeichen ohne Wert ausgeblendet.",
               "When enabled, sensor badges with no value are hidden (for example unknown, unavailable, or missing values)."
             );
-          case "show_filter_badge":
+          case "sensors":
             return t(
-              "Zeigt die verbleibende Filter-Lebensdauer in Prozent oberhalb des Richtungsrads.",
-              "Shows the remaining filter life in percent above the direction wheel."
+              "Welche Werte die Card zeigt (sofern das Gerät sie liefert). Keine Auswahl = alle.",
+              "Which values the card shows (if the device provides them). No selection = all."
             );
           case "sensor_more_button_threshold":
             return t(
@@ -265,7 +266,10 @@ class HaDysonCard extends HTMLElement {
     }
     const hideUnsupported = config.hide_unsupported === true || String(config.hide_unsupported).toLowerCase() === "true";
     const hideEmptySensors = config.hide_empty_sensors === true || String(config.hide_empty_sensors).toLowerCase() === "true";
-    const showFilterBadge = !(config.show_filter_badge === false || String(config.show_filter_badge).toLowerCase() === "false");
+    const knownSensors = ["aqi", "pm25", "pm10", "voc", "no2", "filter", "temperature", "humidity"];
+    const sensorList = (Array.isArray(config.sensors) ? config.sensors : String(config.sensors ?? "").split(","))
+      .map((value) => String(value).trim().toLowerCase())
+      .filter((value) => knownSensors.includes(value));
     const thresholdValue = Number(config.sensor_more_button_threshold);
     const sensorMoreButtonThreshold = Number.isFinite(thresholdValue) ? this._clamp(Math.round(thresholdValue), 1, 20) : 4;
     this._config = {
@@ -279,7 +283,7 @@ class HaDysonCard extends HTMLElement {
     };
     this._config.hide_unsupported = hideUnsupported;
     this._config.hide_empty_sensors = hideEmptySensors;
-    this._config.show_filter_badge = showFilterBadge;
+    this._config.sensors = sensorList.length ? sensorList : null;
     this._config.sensor_more_button_threshold = sensorMoreButtonThreshold;
     this._derived = null;
     this._timerMenuOpen = false;
@@ -1109,6 +1113,7 @@ class HaDysonCard extends HTMLElement {
       temperature: "Temperatur",
       humidity: "Luftfeuchtigkeit",
       filter_life: "Filter-Lebensdauer",
+      filter: "Filter",
       debug_source_init: "Initialisierung",
       debug_source_empty: "Keine Voreinstellungen gespeichert",
       debug_source_local: "Nur lokal",
@@ -1182,6 +1187,7 @@ class HaDysonCard extends HTMLElement {
       temperature: "Temperature",
       humidity: "Humidity",
       filter_life: "Filter life",
+      filter: "Filter",
       debug_source_init: "Initializing",
       debug_source_empty: "No presets saved",
       debug_source_local: "Local only",
@@ -1248,11 +1254,12 @@ class HaDysonCard extends HTMLElement {
         title: this._t("air_quality"),
         icon: "mdi:air-filter",
         items: [
-          this._sensorDetailItem("AQI", ["aqi", "air_quality", "air quality"], "sensor", ["aqi_category", "aqi"]),
-          this._sensorDetailItem("PM2.5", ["pm25", "pm2_5", "p25r", "pm2.5"], "sensor", ["pm25", "p25r"]),
-          this._sensorDetailItem("PM10", ["pm10", "p10r"], "sensor", ["pm10", "p10r"]),
-          this._sensorDetailItem("VOC", ["voc", "vact", "va10"], "sensor", ["voc"]),
-          this._sensorDetailItem("NO2", ["no2", "nox", "noxl"], "sensor", ["no2"]),
+          this._sensorShown("aqi") ? this._sensorDetailItem("AQI", ["aqi", "air_quality", "air quality"], "sensor", ["aqi_category", "aqi"]) : null,
+          this._sensorShown("pm25") ? this._sensorDetailItem("PM2.5", ["pm25", "pm2_5", "p25r", "pm2.5"], "sensor", ["pm25", "p25r"]) : null,
+          this._sensorShown("pm10") ? this._sensorDetailItem("PM10", ["pm10", "p10r"], "sensor", ["pm10", "p10r"]) : null,
+          this._sensorShown("voc") ? this._sensorDetailItem("VOC", ["voc", "vact", "va10"], "sensor", ["voc"]) : null,
+          this._sensorShown("no2") ? this._sensorDetailItem("NO2", ["no2", "nox", "noxl"], "sensor", ["no2"]) : null,
+          this._sensorShown("filter") ? this._filterDetailItem() : null,
         ],
       },
     ];
@@ -1287,6 +1294,14 @@ class HaDysonCard extends HTMLElement {
 
     if (normalized === "AQI") {
       return this._qualityTone(this._qualityLabel(value));
+    }
+
+    if (normalized === String(this._t("filter")).trim().toUpperCase()) {
+      // Green above 20% remaining life, amber up to 20%, red when used up
+      if (numeric === null) return "neutral";
+      if (numeric <= 0) return "poor";
+      if (numeric <= 20) return "fair";
+      return "good";
     }
 
     if (numeric === null) return "neutral";
@@ -1409,12 +1424,18 @@ class HaDysonCard extends HTMLElement {
     return Math.min(...values);
   }
 
-  // Icon colour only: amber at 20% remaining or less, red when a filter is used up.
-  _filterTone(percent) {
-    if (!Number.isFinite(percent)) return "";
-    if (percent <= 0) return "due";
-    if (percent <= 20) return "low";
-    return "";
+  // `sensors` config: null = show everything the device provides
+  _sensorShown(key) {
+    const selected = this._config?.sensors;
+    return !Array.isArray(selected) || selected.includes(key);
+  }
+
+  // Filter life as a detail chip: lowest remaining life of the HEPA/carbon filters
+  _filterDetailItem() {
+    const percent = this._filterPercent();
+    const entityId = this._filterHistoryEntity();
+    if (percent === null || !entityId) return null;
+    return { label: this._t("filter"), value: `${percent} %`, raw: String(percent), entityId, kind: "filter" };
   }
 
   // The filter badge shows the lowest remaining life, so its history follows that filter.
@@ -2947,8 +2968,6 @@ class HaDysonCard extends HTMLElement {
     const aqi = aqiItem?.value || "";
     const aqiTone = aqiItem ? this._qualityTone(this._qualityLabel(aqiItem.raw)) : "neutral";
     const speedPercent = this._currentSpeed(attributes);
-    const filterPercent = this._filterPercent();
-    const filterTone = this._filterTone(filterPercent);
     const timerLabel = this._timerLabel(attributes);
     const sleepTimerMaxMinutes = this._sleepTimerMaxMinutes();
     const activeTimer = Number(attributes.sleep_timer || 0);
@@ -2995,9 +3014,8 @@ class HaDysonCard extends HTMLElement {
     const hasTempValue = this._hasMeaningfulValue(temp);
     const hasHumidityValue = this._hasMeaningfulValue(humidity);
     const hasAqiValue = this._hasMeaningfulValue(aqi);
-    const showTempBadge = hideEmptyData ? hasTempValue : true;
-    const showHumidityBadge = hideEmptyData ? hasHumidityValue : true;
-    const showFilterBadge = this._config.show_filter_badge !== false && (hideEmptyData ? filterPercent !== null : true);
+    const showTempBadge = this._sensorShown("temperature") && (hideEmptyData ? hasTempValue : true);
+    const showHumidityBadge = this._sensorShown("humidity") && (hideEmptyData ? hasHumidityValue : true);
     const sensorDetailItems = sensorDetailGroups
       .flatMap((group) => Array.isArray(group.items) ? group.items : [])
       .filter((item) => item && this._hasMeaningfulValue(item.value));
@@ -3006,11 +3024,12 @@ class HaDysonCard extends HTMLElement {
     // The AQI badge only shows when AQI is not already visible in the sensor details
     // (inline chips or the open panel); otherwise it is a duplicate that widens the row.
     const aqiInDetails = sensorDetailItems.some((item) => item.label === "AQI");
-    const badgeCountWithoutAqi = (showTempBadge ? 1 : 0) + (showHumidityBadge ? 1 : 0) + (showFilterBadge ? 1 : 0);
+    // Filter life is a chip in the sensor details, not a separate badge
+    const badgeCountWithoutAqi = (showTempBadge ? 1 : 0) + (showHumidityBadge ? 1 : 0);
     const panelCollapsed = sensorDetailLayout === "panel" && sensorDetailGroups.length > 0
       && badgeCountWithoutAqi + sensorDetailItems.length > moreButtonThreshold && !this._sensorDetailsOpen;
     const aqiVisibleInDetails = aqiInDetails && (sensorDetailLayout === "inline" || !panelCollapsed);
-    const showAqiBadge = !aqiVisibleInDetails && (hideEmptyData ? hasAqiValue : true);
+    const showAqiBadge = this._sensorShown("aqi") && !aqiVisibleInDetails && (hideEmptyData ? hasAqiValue : true);
     const primarySensorBadgeCount = badgeCountWithoutAqi + (showAqiBadge ? 1 : 0);
     const sensorDetailItemCount = sensorDetailItems.length;
     const totalSensorItemCount = primarySensorBadgeCount + sensorDetailItemCount;
@@ -3769,12 +3788,6 @@ class HaDysonCard extends HTMLElement {
         .sensor-aqi ha-icon,
         .sensor-filter ha-icon {
           justify-self: center;
-        }
-        .sensor-filter.low ha-icon {
-          color: var(--dyson-color-warning);
-        }
-        .sensor-filter.due ha-icon {
-          color: var(--dyson-color-error);
         }
         .sensor-details-panel {
           display: grid;
@@ -4557,7 +4570,6 @@ class HaDysonCard extends HTMLElement {
                 ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`, hasTempValue ? `${temp}${this._unit(this._temperatureEntity(), "\u00b0")}` : "") : ""}
                 ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`, hasHumidityValue ? `${humidity}${this._unit(this._humidityEntity(), "%")}` : "") : ""}
                 ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`, hasAqiValue ? aqi : "") : ""}
-                ${showFilterBadge ? this._renderSensorHistoryBadge(`sensor-filter ${filterTone}`, this._t("filter_life"), this._filterHistoryEntity(), `<ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}`, filterPercent === null ? "" : `${filterPercent} %`) : ""}
                 ${sensorDetailLayout === "inline" ? this._renderInlineSensorDetails(inlineSensorDetails) : ""}
                 ${showSensorMoreButton ? `
                   <button class="sensor-more-button ${this._sensorDetailsOpen ? "active" : ""}" data-sensor-more aria-label="${this._sensorDetailsOpen ? this._t("hide_sensor_details") : this._t("show_more_sensors")}">

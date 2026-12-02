@@ -14,8 +14,9 @@ Functional changes ported from upstream (thanhn062/ha-dyson-card 0.2.0 to 0.3.4)
 - Direction and sweep changes wait for the fan to report the new angles in the background (up to 8 seconds) and accept a one-degree rounding difference. The card is no longer dimmed and locked while waiting; the wheel spinner only flashes briefly as tap feedback. When several changes are made quickly, only the latest one is applied after the running one.
 - Show a "Dyson unavailable" banner and disable all controls while the fan entity is unavailable.
 - Tapping the temperature, humidity, AQI or filter badge, or any air-quality detail, opens the Home Assistant History view for that sensor for the previous 24 hours. The filter badge opens the filter with the lower remaining life. This replaces the more-info dialog that only PM2.5 and PM10 opened.
-- The filter icon turns amber at 20% remaining life or less and red at 0%; the percentage stays visible.
-- New option `show_filter_badge` (default on, also in the card editor) to hide the filter life badge. Hovering a sensor badge shows what its value is, for example "Filter life: 99 %".
+- Filter life is shown as a "Filter" chip next to the air-quality values instead of an icon-only badge: green above 20% remaining life, amber at 20% or less, red at 0%. It opens the history of the filter with the lower remaining life.
+- New option `sensors` (also in the card editor) to choose which values are shown: AQI, PM2.5, PM10, VOC, NO2, filter, temperature, humidity. No selection shows all values the device provides.
+- Hovering a sensor badge shows what its value is, for example "Temperature: 21.5 °C".
 - With no More button the air-quality panel gets its own full-width row instead of overflowing next to the badges.
 - Card editor: two help texts showed German text in English.
 - The AQI badge next to the filter only shows while AQI is not already visible in the sensor details (inline chips or the open panel), so AQI is not shown twice and the sensor row does not overflow.
