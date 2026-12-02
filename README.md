@@ -71,7 +71,7 @@ The goal is to make the Dyson feel like a polished Home Assistant appliance cont
 
 - Compact badges for temperature, humidity, AQI, and filter life
 - Expandable air-quality details for AQI, PM2.5, PM10, VOC, and NO2
-- Tap PM2.5 and PM10 chips to open the Home Assistant entity history view
+- Tap any sensor badge or air-quality detail to open its Home Assistant History view (previous 24 hours)
 - AQI color coding when status/value can be mapped
 - Same-device entity discovery from the selected Dyson fan entity
 - Home Assistant theme-aware light and dark styling
@@ -212,7 +212,7 @@ The `More` section expands air-quality details when matching sensors exist:
 | VOC | Volatile Organic Compounds from sources like cooking, cleaning products, smoke, or materials. |
 | NO2 | Nitrogen dioxide, commonly associated with combustion sources. |
 
-Tapping `PM2.5` or `PM10` opens the more-info/history dialog for the corresponding entity.
+Tapping a badge or an air-quality detail opens the Home Assistant History view for that sensor, starting 24 hours back. The filter badge opens the filter with the lower remaining percentage.
 
 ## Model Compatibility
 

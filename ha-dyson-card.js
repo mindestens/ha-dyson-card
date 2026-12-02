@@ -1081,6 +1081,9 @@ class HaDysonCard extends HTMLElement {
       hide_debug: "Debug ausblenden",
       air_quality: "Luftqualität",
       open_history_for: "Verlauf öffnen: {label}",
+      temperature: "Temperatur",
+      humidity: "Luftfeuchtigkeit",
+      filter_life: "Filter-Lebensdauer",
       debug_source_init: "Initialisierung",
       debug_source_empty: "Keine Voreinstellungen gespeichert",
       debug_source_local: "Nur lokal",
@@ -1151,6 +1154,9 @@ class HaDysonCard extends HTMLElement {
       hide_debug: "Hide debug",
       air_quality: "Air Quality",
       open_history_for: "Open history: {label}",
+      temperature: "Temperature",
+      humidity: "Humidity",
+      filter_life: "Filter life",
       debug_source_init: "Initializing",
       debug_source_empty: "No presets saved",
       debug_source_local: "Local only",
@@ -1281,32 +1287,37 @@ class HaDysonCard extends HTMLElement {
     return "neutral";
   }
 
-  _isAirQualityHistoryLabel(label) {
-    const normalized = String(label || "").trim().toUpperCase();
-    return normalized === "PM2.5" || normalized === "PM10";
-  }
-
-  _openEntityHistory(entityId) {
-    if (!entityId) return;
-    this.dispatchEvent(new CustomEvent("hass-more-info", {
-      bubbles: true,
-      composed: true,
-      detail: { entityId },
-    }));
+  // Home Assistant's History view for one entity, starting `hours` ago.
+  _historyPath(entityId, hours = 24) {
+    if (!entityId) return "/history";
+    const start = new Date();
+    start.setHours(start.getHours() - hours);
+    const params = new URLSearchParams({
+      entity_id: entityId,
+      back: "1",
+      start_date: start.toISOString(),
+    });
+    return `/history?${params.toString()}`;
   }
 
   _renderInlineSensorDetails(items) {
     if (!Array.isArray(items) || !items.length) return "";
     return items.map((item) => {
       const tone = this._sensorDetailTone(item.label, item.raw);
-      const historyEnabled = this._isAirQualityHistoryLabel(item.label);
+      const historyLabel = this._t("open_history_for", { label: item.label });
       return `
-        <span class="sensor-detail-chip ${tone} ${historyEnabled ? "sensor-detail-history" : ""}" ${historyEnabled ? `data-air-quality-history="${this._escapeHtml(item.entityId)}"` : ""} title="${this._escapeHtml(item.entityId)}" ${historyEnabled ? `aria-label="${this._escapeHtml(this._t("open_history_for", { label: item.label }))}"` : ""}>
+        <a class="sensor-detail-chip history-link ${tone}" href="${this._escapeHtml(this._historyPath(item.entityId))}" aria-label="${this._escapeHtml(historyLabel)}" title="${this._escapeHtml(historyLabel)}">
           <strong>${this._escapeHtml(item.label)}</strong>
           <span>${this._escapeHtml(item.value)}</span>
-        </span>
+        </a>
       `;
     }).join("");
+  }
+
+  _renderSensorHistoryBadge(className, label, entityId, content) {
+    if (!entityId) return `<span class="${className}">${content}</span>`;
+    const historyLabel = this._t("open_history_for", { label });
+    return `<a class="${className} history-link" href="${this._escapeHtml(this._historyPath(entityId))}" aria-label="${this._escapeHtml(historyLabel)}" title="${this._escapeHtml(historyLabel)}">${content}</a>`;
   }
 
   _renderSensorDetails(forceOpen = false) {
@@ -1323,12 +1334,12 @@ class HaDysonCard extends HTMLElement {
             <div class="sensor-details-grid ${group.id === "air_quality" ? "compact" : ""}">
               ${group.items.map((item) => {
                 const tone = this._sensorDetailTone(item.label, item.raw);
-                const historyEnabled = this._isAirQualityHistoryLabel(item.label);
+                const historyLabel = this._t("open_history_for", { label: item.label });
                 return `
-                <div class="sensor-detail-item ${group.id === "air_quality" ? "compact" : ""} ${tone} ${historyEnabled ? "sensor-detail-history" : ""}" ${historyEnabled ? `data-air-quality-history="${this._escapeHtml(item.entityId)}"` : ""} title="${this._escapeHtml(item.entityId)}" ${historyEnabled ? `aria-label="${this._escapeHtml(this._t("open_history_for", { label: item.label }))}"` : ""}>
+                <a class="sensor-detail-item history-link ${group.id === "air_quality" ? "compact" : ""} ${tone}" href="${this._escapeHtml(this._historyPath(item.entityId))}" aria-label="${this._escapeHtml(historyLabel)}" title="${this._escapeHtml(historyLabel)}">
                   <span>${this._escapeHtml(item.label)}</span>
                   <strong>${this._escapeHtml(item.value)}</strong>
-                </div>
+                </a>
               `;
               }).join("")}
             </div>
@@ -1365,6 +1376,14 @@ class HaDysonCard extends HTMLElement {
       .filter((value) => Number.isFinite(value));
     if (!values.length) return null;
     return Math.min(...values);
+  }
+
+  // The filter badge shows the lowest remaining life, so its history follows that filter.
+  _filterHistoryEntity() {
+    return this._filterEntities()
+      .map((entityId) => ({ entityId, value: this._displayNumber(entityId) }))
+      .filter((item) => Number.isFinite(item.value))
+      .sort((left, right) => left.value - right.value)[0]?.entityId || "";
   }
 
   _notify(message) {
@@ -2767,15 +2786,6 @@ class HaDysonCard extends HTMLElement {
         this._render();
       }
     });
-
-    this.shadowRoot?.querySelectorAll("[data-air-quality-history]")?.forEach((node) => {
-      node.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const entityId = node.getAttribute("data-air-quality-history") || "";
-        if (!entityId) return;
-        this._openEntityHistory(entityId);
-      });
-    });
   }
 
   async _setSweepWidth(width, attributes) {
@@ -3648,11 +3658,20 @@ class HaDysonCard extends HTMLElement {
           font-weight: 800;
           color: var(--primary-text-color);
         }
-        .sensor-detail-history {
+        .history-link {
           pointer-events: auto;
           cursor: pointer;
+          text-decoration: none;
+          -webkit-tap-highlight-color: transparent;
         }
-        .sensor-detail-history:hover {
+        .sensor-detail-item.history-link {
+          color: inherit;
+        }
+        .history-link:focus-visible {
+          outline: 2px solid var(--dyson-color-accent);
+          outline-offset: 2px;
+        }
+        .history-link:hover {
           border-color: color-mix(in srgb, var(--dyson-color-accent) 52%, transparent);
           box-shadow:
             var(--dyson-inner-highlight),
@@ -4469,10 +4488,10 @@ class HaDysonCard extends HTMLElement {
           <div class="control-shell">
             ${showSensorStrip ? `
               <div class="wheel-sensor-strip ${this._sensorDetailsOpen ? "expanded" : ""}">
-                ${showTempBadge ? `<span class="sensor-temp"><ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}</span>` : ""}
-                ${showHumidityBadge ? `<span class="sensor-humidity"><ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}</span>` : ""}
-                ${showAqiBadge ? `<span class="sensor-aqi ${aqiTone}"><ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}</span>` : ""}
-                ${showFilterBadge ? `<span class="sensor-filter"><ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}</span>` : ""}
+                ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`) : ""}
+                ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`) : ""}
+                ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`) : ""}
+                ${showFilterBadge ? this._renderSensorHistoryBadge("sensor-filter", this._t("filter_life"), this._filterHistoryEntity(), `<ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}`) : ""}
                 ${sensorDetailLayout === "inline" ? this._renderInlineSensorDetails(inlineSensorDetails) : ""}
                 ${showSensorMoreButton ? `
                   <button class="sensor-more-button ${this._sensorDetailsOpen ? "active" : ""}" data-sensor-more aria-label="${this._sensorDetailsOpen ? this._t("hide_sensor_details") : this._t("show_more_sensors")}">
