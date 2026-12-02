@@ -223,6 +223,13 @@ function renderCard(card) {
   assert.match(html, /<a class="sensor-filter  history-link" href="\/history\?entity_id=sensor\.wohnzimmer_hepa_filter_lebensdauer&amp;/);
   assert.match(html, /<a class="sensor-detail-item history-link compact good" href="\/history\?entity_id=sensor\.wohnzimmer_feinstaub_2_5&amp;/, "panel details open history");
   assert.match(html, /class="wheel-sensor-strip sensor-layout-panel /);
+  // An always-open panel takes its own full-width row instead of overflowing next to the badges
+  const alwaysOpenCard = sensorCard();
+  alwaysOpenCard._config.sensor_more_button_threshold = 20;
+  alwaysOpenCard._sensorDetailsOpen = false;
+  const alwaysOpenHtml = renderCard(alwaysOpenCard);
+  assert.match(alwaysOpenHtml, /class="sensor-details-panel"/, "the panel is shown without a More button");
+  assert.match(alwaysOpenHtml, /class="wheel-sensor-strip sensor-layout-panel expanded"/, "the strip wraps so the panel gets its own row");
   assert.match(html, /<span class="wheel-direction-value" aria-hidden="true" style="display:none;">145°<\/span>/, "the angle readout is hidden while not dragging");
   assert.doesNotMatch(html, /<circle class="wheel-spinner"/, "no spinner while idle");
   assert.doesNotMatch(html, /class="unavailable-banner"/);
