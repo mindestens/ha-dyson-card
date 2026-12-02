@@ -219,7 +219,7 @@ function renderCard(card) {
   const html = renderCard(panelCard);
   assert.match(html, /<a class="sensor-temp history-link" href="\/history\?entity_id=sensor\.wohnzimmer_temperatur&amp;/);
   assert.match(html, /<a class="sensor-humidity history-link" href="\/history\?entity_id=sensor\.wohnzimmer_luftfeuchtigkeit&amp;/);
-  assert.match(html, /<a class="sensor-aqi good history-link" href="\/history\?entity_id=sensor\.wohnzimmer_luftqualitaet&amp;/, "the primary AQI badge stays and opens history");
+  assert.doesNotMatch(html, /class="sensor-aqi/, "no duplicate AQI badge while the open panel already shows AQI");
   assert.match(html, /<a class="sensor-filter  history-link" href="\/history\?entity_id=sensor\.wohnzimmer_hepa_filter_lebensdauer&amp;/);
   assert.match(html, /<a class="sensor-detail-item history-link compact good" href="\/history\?entity_id=sensor\.wohnzimmer_feinstaub_2_5&amp;/, "panel details open history");
   assert.match(html, /class="wheel-sensor-strip sensor-layout-panel /);
@@ -227,6 +227,13 @@ function renderCard(card) {
   assert.doesNotMatch(html, /<circle class="wheel-spinner"/, "no spinner while idle");
   assert.doesNotMatch(html, /class="unavailable-banner"/);
   assert.match(html, /wheel-handle-hit \{[\s\S]*?width: 72px;[\s\S]*?height: 72px;/);
+
+  // Details collapsed behind "More": the AQI badge is the only visible AQI, so it is shown and opens history
+  const collapsedCard = sensorCard();
+  collapsedCard._config.sensor_more_button_threshold = 1;
+  collapsedCard._sensorDetailsOpen = false;
+  const collapsedHtml = renderCard(collapsedCard);
+  assert.match(collapsedHtml, /<a class="sensor-aqi good history-link" href="\/history\?entity_id=sensor\.wohnzimmer_luftqualitaet&amp;/, "the AQI badge shows and opens history while the details are collapsed");
 
   assert.match(renderCard(sensorCard({ hepa: "20" })), /<a class="sensor-filter low history-link"[^>]*><ha-icon icon="mdi:air-filter"><\/ha-icon>20%<\/a>/, "amber at 20% or less, percentage visible");
   assert.match(renderCard(sensorCard({ hepa: "0" })), /<a class="sensor-filter due history-link"[^>]*><ha-icon icon="mdi:air-filter"><\/ha-icon>0%<\/a>/, "red at 0%");

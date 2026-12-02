@@ -15,6 +15,7 @@ Functional changes ported from upstream (thanhn062/ha-dyson-card 0.2.0 to 0.3.4)
 - Show a "Dyson unavailable" banner and disable all controls while the fan entity is unavailable.
 - Tapping the temperature, humidity, AQI or filter badge, or any air-quality detail, opens the Home Assistant History view for that sensor for the previous 24 hours. The filter badge opens the filter with the lower remaining life. This replaces the more-info dialog that only PM2.5 and PM10 opened.
 - The filter icon turns amber at 20% remaining life or less and red at 0%; the percentage stays visible.
+- The AQI badge next to the filter only shows while AQI is not already visible in the sensor details (inline chips or the open panel), so AQI is not shown twice and the sensor row does not overflow.
 - Keep the card height steady while it redraws, so tapping a control no longer makes the dashboard jump toward the top on iOS.
 - With `sensor_detail_layout: inline`, sensor badges and chips wrap onto further rows instead of being clipped in one scrolling row.
 - Add a regression test suite (`node tests/regressions.mjs`) and run it in the validate workflow.

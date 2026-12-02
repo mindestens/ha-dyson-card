@@ -2966,16 +2966,23 @@ class HaDysonCard extends HTMLElement {
     const hasAqiValue = this._hasMeaningfulValue(aqi);
     const showTempBadge = hideEmptyData ? hasTempValue : true;
     const showHumidityBadge = hideEmptyData ? hasHumidityValue : true;
-    const showAqiBadge = hideEmptyData ? hasAqiValue : true;
     const showFilterBadge = hideEmptyData ? filterPercent !== null : true;
     const sensorDetailItems = sensorDetailGroups
       .flatMap((group) => Array.isArray(group.items) ? group.items : [])
       .filter((item) => item && this._hasMeaningfulValue(item.value));
     const inlineSensorDetails = sensorDetailLayout === "inline" ? sensorDetailItems : [];
-    const primarySensorBadgeCount = (showTempBadge ? 1 : 0) + (showHumidityBadge ? 1 : 0) + (showAqiBadge ? 1 : 0) + (showFilterBadge ? 1 : 0);
+    const moreButtonThreshold = this._clamp(Math.round(Number(this._config.sensor_more_button_threshold || 4)), 1, 20);
+    // The AQI badge only shows when AQI is not already visible in the sensor details
+    // (inline chips or the open panel); otherwise it is a duplicate that widens the row.
+    const aqiInDetails = sensorDetailItems.some((item) => item.label === "AQI");
+    const badgeCountWithoutAqi = (showTempBadge ? 1 : 0) + (showHumidityBadge ? 1 : 0) + (showFilterBadge ? 1 : 0);
+    const panelCollapsed = sensorDetailLayout === "panel" && sensorDetailGroups.length > 0
+      && badgeCountWithoutAqi + sensorDetailItems.length > moreButtonThreshold && !this._sensorDetailsOpen;
+    const aqiVisibleInDetails = aqiInDetails && (sensorDetailLayout === "inline" || !panelCollapsed);
+    const showAqiBadge = !aqiVisibleInDetails && (hideEmptyData ? hasAqiValue : true);
+    const primarySensorBadgeCount = badgeCountWithoutAqi + (showAqiBadge ? 1 : 0);
     const sensorDetailItemCount = sensorDetailItems.length;
     const totalSensorItemCount = primarySensorBadgeCount + sensorDetailItemCount;
-    const moreButtonThreshold = this._clamp(Math.round(Number(this._config.sensor_more_button_threshold || 4)), 1, 20);
     const showSensorMoreButton = sensorDetailLayout === "panel" && sensorDetailGroups.length > 0 && totalSensorItemCount > moreButtonThreshold;
     const showSensorStrip = primarySensorBadgeCount > 0 || sensorDetailItems.length > 0 || sensorDetailGroups.length > 0;
     const showDirectionPresets = !hideUnsupported || controlReady;
