@@ -4,6 +4,11 @@
 
 No unreleased changes.
 
+## 0.1.5 - 2026-12-02
+
+- Find all related entities (AQI, PM2.5, PM10, VOC, NO2, filter life, temperature, humidity, night mode, oscillation controls, sleep timer) by their hass_dyson translation key first (enabled hass_dyson entities only) and use the name hints only as fallback. Before, entities with localized names were missed, for example the HEPA filter life in German ("HEPA-Filter Lebensdauer") and the AQI sensors. The AQI badge prefers the air quality category and falls back to the numeric index.
+- Show sensor detail values with Home Assistant's own formatting (translated states, localized numbers and units) instead of the raw state. Badge and chip colours are still computed from the raw state.
+
 ## 0.1.4 - 2026-08-07
 
 - Persist direction presets to Home Assistant frontend user data in addition to browser localStorage.
