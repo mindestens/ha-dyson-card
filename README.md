@@ -143,6 +143,7 @@ airflow_control_side: right
 | `language` | string | auto | Optional UI language override (for example `de` or `en`). If omitted, the card follows the Home Assistant/frontend locale. |
 | `hide_unsupported` | boolean | `false` | Hides controls and info chips that are unavailable on the selected device instead of showing them as disabled/empty. |
 | `hide_empty_sensors` | boolean | `false` | Hides sensor badges with empty values (`unknown`, `unavailable`, or missing values). |
+| `show_filter_badge` | boolean | `true` | Shows the filter life badge (lowest remaining filter life in percent). Hover shows what the value is. |
 | `sensor_more_button_threshold` | number | `4` | Shows the More/Less sensor toggle only when the visible sensor item count is greater than this value. |
 | `sensor_detail_layout` | `inline` or `panel` | `panel` | Forces where sensor details are rendered: inline in the top strip or in the details panel. |
 | `show_debug` | boolean | `false` | Shows an expandable in-card debug panel with live entity and preset sync diagnostics. |

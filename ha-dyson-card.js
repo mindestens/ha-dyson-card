@@ -97,6 +97,24 @@ class HaDysonCard extends HTMLElement {
           },
         },
         {
+          name: "show_filter_badge",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: [
+                {
+                  value: "true",
+                  label: t("An", "On"),
+                },
+                {
+                  value: "false",
+                  label: t("Aus", "Off"),
+                },
+              ],
+            },
+          },
+        },
+        {
           name: "sensor_more_button_threshold",
           selector: {
             text: {},
@@ -133,6 +151,8 @@ class HaDysonCard extends HTMLElement {
             return t("Nicht unterstützte Steuerelemente ausblenden", "Hide unsupported controls");
           case "hide_empty_sensors":
             return t("Leere Sensor-Abzeichen ausblenden", "Hide empty sensor badges");
+          case "show_filter_badge":
+            return t("Filterstand anzeigen", "Show filter life");
           case "sensor_more_button_threshold":
             return t("Schwellwert für Mehr-Button", "Sensor more button threshold");
           case "sensor_detail_layout":
@@ -150,7 +170,6 @@ class HaDysonCard extends HTMLElement {
             );
           case "hide_unsupported":
             return t(
-              "Wenn aktiv, werden nicht verfuegbare Steuerelemente und Info-Chips komplett ausgeblendet.",
               "Wenn aktiv, werden nicht verfügbare Steuerelemente und Info-Chips komplett ausgeblendet.",
               "When enabled, controls and info chips are fully hidden if unavailable on the selected device."
             );
@@ -159,9 +178,13 @@ class HaDysonCard extends HTMLElement {
               "Wenn aktiv, werden Sensor-Abzeichen ohne Wert ausgeblendet.",
               "When enabled, sensor badges with no value are hidden (for example unknown, unavailable, or missing values)."
             );
+          case "show_filter_badge":
+            return t(
+              "Zeigt die verbleibende Filter-Lebensdauer in Prozent oberhalb des Richtungsrads.",
+              "Shows the remaining filter life in percent above the direction wheel."
+            );
           case "sensor_more_button_threshold":
             return t(
-              "Zeigt den Mehr/Weniger-Button nur, wenn mehr Sensorwerte sichtbar sind als dieser Wert.",
               "Zeigt den Mehr/Weniger-Button nur, wenn mehr Sensorwerte sichtbar sind als dieser Wert.",
               "Show the More/Less button only when visible sensor items are greater than this value."
             );
@@ -242,6 +265,7 @@ class HaDysonCard extends HTMLElement {
     }
     const hideUnsupported = config.hide_unsupported === true || String(config.hide_unsupported).toLowerCase() === "true";
     const hideEmptySensors = config.hide_empty_sensors === true || String(config.hide_empty_sensors).toLowerCase() === "true";
+    const showFilterBadge = !(config.show_filter_badge === false || String(config.show_filter_badge).toLowerCase() === "false");
     const thresholdValue = Number(config.sensor_more_button_threshold);
     const sensorMoreButtonThreshold = Number.isFinite(thresholdValue) ? this._clamp(Math.round(thresholdValue), 1, 20) : 4;
     this._config = {
@@ -255,6 +279,7 @@ class HaDysonCard extends HTMLElement {
     };
     this._config.hide_unsupported = hideUnsupported;
     this._config.hide_empty_sensors = hideEmptySensors;
+    this._config.show_filter_badge = showFilterBadge;
     this._config.sensor_more_button_threshold = sensorMoreButtonThreshold;
     this._derived = null;
     this._timerMenuOpen = false;
@@ -1314,10 +1339,16 @@ class HaDysonCard extends HTMLElement {
     }).join("");
   }
 
-  _renderSensorHistoryBadge(className, label, entityId, content) {
-    if (!entityId) return `<span class="${className}">${content}</span>`;
+  _renderSensorHistoryBadge(className, label, entityId, content, valueText = "") {
+    // Hover hint names the value, e.g. "Filter-Lebensdauer: 99 %", so an icon-only badge is understandable
+    const valueLabel = valueText ? `${label}: ${valueText}` : "";
+    if (!entityId) {
+      return valueLabel ? `<span class="${className}" title="${this._escapeHtml(valueLabel)}">${content}</span>` : `<span class="${className}">${content}</span>`;
+    }
     const historyLabel = this._t("open_history_for", { label });
-    return `<a class="${className} history-link" href="${this._escapeHtml(this._historyPath(entityId))}" aria-label="${this._escapeHtml(historyLabel)}" title="${this._escapeHtml(historyLabel)}">${content}</a>`;
+    const ariaLabel = valueLabel ? `${valueLabel}. ${historyLabel}` : historyLabel;
+    const title = valueLabel ? `${valueLabel}\n${historyLabel}` : historyLabel;
+    return `<a class="${className} history-link" href="${this._escapeHtml(this._historyPath(entityId))}" aria-label="${this._escapeHtml(ariaLabel)}" title="${this._escapeHtml(title)}">${content}</a>`;
   }
 
   _renderSensorDetails(forceOpen = false) {
@@ -2966,7 +2997,7 @@ class HaDysonCard extends HTMLElement {
     const hasAqiValue = this._hasMeaningfulValue(aqi);
     const showTempBadge = hideEmptyData ? hasTempValue : true;
     const showHumidityBadge = hideEmptyData ? hasHumidityValue : true;
-    const showFilterBadge = hideEmptyData ? filterPercent !== null : true;
+    const showFilterBadge = this._config.show_filter_badge !== false && (hideEmptyData ? filterPercent !== null : true);
     const sensorDetailItems = sensorDetailGroups
       .flatMap((group) => Array.isArray(group.items) ? group.items : [])
       .filter((item) => item && this._hasMeaningfulValue(item.value));
@@ -4523,10 +4554,10 @@ class HaDysonCard extends HTMLElement {
           <div class="control-shell">
             ${showSensorStrip ? `
               <div class="wheel-sensor-strip sensor-layout-${sensorDetailLayout} ${this._sensorDetailsOpen || (sensorDetailLayout === "panel" && !showSensorMoreButton) ? "expanded" : ""}">
-                ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`) : ""}
-                ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`) : ""}
-                ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`) : ""}
-                ${showFilterBadge ? this._renderSensorHistoryBadge(`sensor-filter ${filterTone}`, this._t("filter_life"), this._filterHistoryEntity(), `<ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}`) : ""}
+                ${showTempBadge ? this._renderSensorHistoryBadge("sensor-temp", this._t("temperature"), this._temperatureEntity(), `<ha-icon icon="mdi:thermometer"></ha-icon>${this._escapeHtml(hasTempValue ? temp : "—")}${hasTempValue ? this._escapeHtml(this._unit(this._temperatureEntity(), "\u00b0")) : ""}`, hasTempValue ? `${temp}${this._unit(this._temperatureEntity(), "\u00b0")}` : "") : ""}
+                ${showHumidityBadge ? this._renderSensorHistoryBadge("sensor-humidity", this._t("humidity"), this._humidityEntity(), `<ha-icon icon="mdi:water-percent"></ha-icon>${this._escapeHtml(hasHumidityValue ? humidity : "—")}${hasHumidityValue ? this._escapeHtml(this._unit(this._humidityEntity(), "%")) : ""}`, hasHumidityValue ? `${humidity}${this._unit(this._humidityEntity(), "%")}` : "") : ""}
+                ${showAqiBadge ? this._renderSensorHistoryBadge(`sensor-aqi ${aqiTone}`, "AQI", aqiItem?.entityId || "", `<ha-icon icon="mdi:gauge"></ha-icon>${this._escapeHtml(hasAqiValue ? aqi : "—")}`, hasAqiValue ? aqi : "") : ""}
+                ${showFilterBadge ? this._renderSensorHistoryBadge(`sensor-filter ${filterTone}`, this._t("filter_life"), this._filterHistoryEntity(), `<ha-icon icon="mdi:air-filter"></ha-icon>${filterPercent === null ? "—" : `${filterPercent}%`}`, filterPercent === null ? "" : `${filterPercent} %`) : ""}
                 ${sensorDetailLayout === "inline" ? this._renderInlineSensorDetails(inlineSensorDetails) : ""}
                 ${showSensorMoreButton ? `
                   <button class="sensor-more-button ${this._sensorDetailsOpen ? "active" : ""}" data-sensor-more aria-label="${this._sensorDetailsOpen ? this._t("hide_sensor_details") : this._t("show_more_sensors")}">

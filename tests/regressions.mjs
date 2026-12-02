@@ -611,4 +611,21 @@ function storageCard(entity, userValue) {
   assert.equal(JSON.parse(localStorage.getItem(card._presetStorageKey())).presets[0].name, "Desk", "browser storage is refilled from HA");
 }
 
+{
+  // Filter badge: hover hint names the value, and the badge can be switched off in the card settings
+  const shownCard = sensorCard();
+  shownCard._config.language = "de";
+  const shownHtml = renderCard(shownCard);
+  assert.match(shownHtml, /class="sensor-filter[^"]*history-link"[^>]*title="Filter-Lebensdauer: \d+ %\nVerlauf öffnen: Filter-Lebensdauer"/, "the filter badge explains its value on hover");
+
+  const hiddenCard = sensorCard();
+  hiddenCard.setConfig({ ...hiddenCard._config, show_filter_badge: false });
+  assert.equal(hiddenCard._config.show_filter_badge, false);
+  assert.doesNotMatch(renderCard(hiddenCard), /class="sensor-filter/, "show_filter_badge: false hides the filter badge");
+
+  const defaultCard = new Card();
+  defaultCard.setConfig({ entity: "fan.default" });
+  assert.equal(defaultCard._config.show_filter_badge, true, "the filter badge is shown by default");
+}
+
 console.log("regressions passed");
